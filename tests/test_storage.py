@@ -77,6 +77,31 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             stub.add_response(method, getattr(fake, method).return_value, args)
         return service, stub
 
+
+    async def test_sdk_session_is_created_in_worker_and_client_is_reused(self):
+        service = storage.S3Storage(storage.S3Settings(BUCKET, "ap-south-1", OWNER))
+        self.addCleanup(service.close)
+        client = private_client()
+        sdk_session = Mock()
+        sdk_session.client.return_value = client
+        caller = threading.get_ident()
+        created_on = []
+
+        def new_session():
+            created_on.append(threading.get_ident())
+            return sdk_session
+
+        with patch("boto3.session.Session", side_effect=new_session) as factory:
+            await service.save(storage.SessionPayload(full_text="First snapshot"))
+            await service.save(storage.SessionPayload(full_text="Second snapshot"))
+        factory.assert_called_once_with()
+        self.assertNotEqual(created_on[0], caller)
+        sdk_session.client.assert_called_once()
+        options = sdk_session.client.call_args.kwargs
+        self.assertEqual(options["region_name"], "ap-south-1")
+        self.assertEqual(options["config"].signature_version, "s3v4")
+        self.assertEqual(options["config"].retries["total_max_attempts"], 1)
+
     async def test_disabled_and_unconfigured_storage_never_initialize_aws(self):
         with patch.object(storage, "service", side_effect=AssertionError("Must stay idle")) as factory:
             for config in ({"USE_S3": "false"}, {"USE_S3": "true", "SESSION_STORAGE_API_KEY": ""}):

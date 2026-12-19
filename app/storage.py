@@ -163,7 +163,8 @@ class S3Storage:
             if self._client is None:
                 import boto3
                 from botocore.config import Config
-                self._client = boto3.client(
+                # Keep SDK session construction inside this worker, separate from Bedrock.
+                self._client = boto3.session.Session().client(
                     "s3", region_name=self.settings.region,
                     config=Config(signature_version="s3v4", connect_timeout=2,
                                   read_timeout=5, retries={"total_max_attempts": 1},
