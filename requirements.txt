@@ -10,3 +10,5 @@ httpx>=0.28,<1         # async transport errors and in-process ASGI tests
 redis>=5.0,<7          # shares audience rooms across Vercel Function instances (REDIS_URL)
 # deep-translator  (listed in the old requirements.txt but not imported by main.py or processor.py;
 #                   check with:  grep -rn deep_translator .  and delete it if nothing uses it)
+
+boto3>=1.42,<2         # optional Bedrock Converse provider; imported only when enabled

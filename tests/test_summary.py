@@ -1,5 +1,6 @@
 """Network-free Phase 1 regressions. Run: python -m unittest discover -s tests -v."""
 import asyncio
+import os
 import time
 import unittest
 from types import SimpleNamespace
@@ -18,6 +19,9 @@ def api_error(code, message="private provider response"):
 
 class SummaryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        env = patch.dict(os.environ, {"USE_BEDROCK": "false"})
+        env.start()
+        self.addCleanup(env.stop)
         settings = patch.multiple(
             ai, _client=object(), _model_name="gemini-test-flash",
             SUMMARY_TIMEOUT_S=1.0, SUMMARY_ATTEMPT_TIMEOUT_S=0.2,

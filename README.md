@@ -27,7 +27,9 @@ flowchart TD
     M -->|"/ws/audience/{room}"| U["Audience browsers"]
     P -->|"POST /generate_summary"| A
     U -->|"POST /ask"| A
-    A --> G["Gemini: app/ai.py"]
+    A --> H["Provider selection: app/summarizer.py"]
+    H -->|"Default or fallback"| G["Gemini: app/ai.py"]
+    H -->|"USE_BEDROCK=true"| B["Bedrock Converse"]
     P -->|"Offline event: edge_test.html"| E["Whisper in the browser"]
 ```
 
@@ -39,6 +41,7 @@ Audience translation currently sends caption text from the browser to a Google T
 | --- | --- |
 | `app/main.py` | FastAPI entry point, HTML routes, HTTP endpoints and WebSockets |
 | `app/ai.py` | Async Gemini calls, model selection and text-only fallback |
+| `app/summarizer.py` | Summary provider interface, Bedrock Converse and provider fallback |
 | `app/processor.py` | Speechmatics audio pipeline and caption/speaker parsing |
 | `app/connection.py` | Room connections, reactions and optional Redis pub/sub |
 | `app/database.py` | Empty placeholder; no database setup is required |
@@ -108,7 +111,13 @@ Copy `.env.example` to `.env`; never commit the filled-in file. The backend read
 | `SUMMARY_RETRY_BASE_S` | `0.5` | Initial exponential retry delay in seconds (0–5); delay is capped at 5 seconds |
 | `REDIS_URL` | Empty | Optional locally; required to share room messages across processes/instances |
 | `KV_URL` | Empty | Legacy Redis URL alias, used only if `REDIS_URL` is absent |
-| `USE_BEDROCK` | `false` | Reserved for Phase 2; not connected to runtime behavior yet |
+| `USE_BEDROCK` | `false` | Opt-in Bedrock-first summaries with Gemini fallback |
+| `AWS_REGION` | Unset; template uses `ap-south-1` | Bedrock API region; `AWS_DEFAULT_REGION` is a fallback alias |
+| `BEDROCK_MODEL_ID` | Empty | Explicit Converse-compatible model ID or inference profile ID/ARN |
+| `BEDROCK_TIMEOUT_S` | `6` | Bedrock wait in seconds (0.1–20), capped at half the overall summary budget |
+| `BEDROCK_MAX_OUTPUT_TOKENS` | `768` | Generated-token cap (64–2048) |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Empty | Optional server-only credentials; boto3 also supports roles and temporary credentials |
+| `AWS_PROFILE` | Unset | Optional local credential/SSO profile; template example is commented out |
 | `USE_S3` | `false` | Reserved for Phase 3; not connected to runtime behavior yet |
 | `USE_TRANSCRIBE` | `false` | Reserved for Phase 4; not connected to runtime behavior yet |
 
@@ -121,7 +130,7 @@ Copy `.env.example` to `.env`; never commit the filled-in file. The backend read
 | `/`, `/index.html`, `/presenter.html`, `/audience.html`, `/edge_test.html`, `/legal.html` | GET | HTML pages |
 | `/ws/audio` | WebSocket | First send `{"source":"en","target":"hi","glossary":[],"room":"default"}`, then binary PCM |
 | `/ws/audience/{room}` | WebSocket | Captions for a room; viewers may send reactions |
-| `/generate_summary` | POST | `{"full_text":"..."}` → `{"summary":"...","source":"gemini"}` or source `"fallback"` |
+| `/generate_summary` | POST | `{"full_text":"..."}` → `{"summary":"...","source":"gemini"}` or source `"bedrock"` / `"fallback"` |
 | `/ask` | POST | `{"question":"...","transcript":"..."}` → `{"answer":"...","source":"..."}` |
 | `/contact` | POST | `{"name":"...","email":"...","message":"..."}` → `{"ok":true}` |
 | `/docs` | GET | Interactive FastAPI documentation |
@@ -159,11 +168,23 @@ macOS/Linux:
 
 The suite covers SDK async use, API response compatibility, validation boundaries, retry/backoff limits, model refresh, timeouts, cancellation, safe errors/logging, and audience WebSocket delivery while a summary is pending. Mocked tests do not establish live provider quality or microphone/model inference behavior.
 
+## Optional Bedrock summaries (Phase 2)
+
+`app/summarizer.py` defines one async provider interface. Gemini reuses the Phase 1 helper. With `USE_BEDROCK=true`, Bedrock Converse runs first in a bounded thread pool; errors, empty/truncated responses, a busy pool or a timeout lead to Gemini. If neither provider succeeds, the existing extractive fallback is returned.
+
+The JSON keys stay `summary` and `source`; a successful Bedrock result has `"source": "bedrock"`. The presenter already accepts this provider value. Its loading/fallback messages now use neutral AI wording.
+
+The shared `SUMMARY_TIMEOUT_S` deadline covers the whole provider chain. Bedrock gets at most `BEDROCK_TIMEOUT_S` or half that overall budget, whichever is smaller, leaving time for Gemini. Two Bedrock threads per process is the hard cap. A locally timed-out AWS call can still finish and be billed; its slot stays occupied until it actually finishes.
+
+AWS clients and credentials are loaded only when Bedrock is explicitly enabled. Missing AWS configuration does not prevent the existing app from working. The template chooses Mumbai (`ap-south-1`) as the API region, keeps the model ID blank and leaves the feature disabled. APAC/global inference profiles can process transcripts outside India; choosing a Mumbai endpoint alone does not promise India-only processing.
+
+A model invocation can incur token charges. A fallback can incur both a Bedrock charge and Gemini charges. No AWS resources are provisioned by this code.
+
 ## Data and privacy
 
 Presenter history is saved to this browser's localStorage when the presenter uses Save. Audience history is saved locally when leaving/closing the viewer page. Settings and profile also stay in localStorage. Clearing browser storage removes this history; there are no user accounts or cross-device history.
 
-Cloud audio is sent to Speechmatics; summaries/Q&A send transcript text to Gemini; audience translation sends caption text to the translation service. Once loaded, the edge Whisper model processes audio on the device, but initial model/library downloads require network access. Local mode does not broadcast captions to disconnected audience devices.
+Cloud audio is sent to Speechmatics; summaries send transcript text to the configured provider(s), and Q&A sends it to Gemini; audience translation sends caption text to the translation service. Once loaded, the edge Whisper model processes audio on the device, but initial model/library downloads require network access. Local mode does not broadcast captions to disconnected audience devices.
 
 If Redis is configured, room messages pass through it and the contact form retains up to 500 messages in `vani:contact`. Without Redis, contact details are written to server logs instead. Existing code can log room/glossary information and provider errors. Avoid confidential recordings or messages without participants' consent.
 

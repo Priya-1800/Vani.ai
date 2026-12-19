@@ -634,7 +634,7 @@ window.generateAiSummary = async function() {
 
     // Update UI to show loading state
     summaryContainer.style.display = 'block';
-    summaryContent.innerHTML = '<span style="color: #94a3b8;"><i class="fas fa-spinner fa-spin"></i> Gemini is analyzing the meeting transcript...</span>';
+    summaryContent.innerHTML = '<span style="color: #94a3b8;"><i class="fas fa-spinner fa-spin"></i> Generating your meeting summary...</span>';
     summarizeBtn.disabled = true;
     summarizeBtn.style.opacity = '0.5';
 
@@ -654,7 +654,7 @@ window.generateAiSummary = async function() {
             // Print the Gemini result into the box
             summaryText = data.summary;
             summaryContent.innerText = data.source === 'fallback'
-                ? "⚠️ Gemini is unavailable right now, so this is a basic summary made from the transcript.\n\n" + data.summary
+                ? "⚠️ AI summarization is unavailable right now, so this is a basic summary made from the transcript.\n\n" + data.summary
                 : data.summary;
         } else {
             const detail = Array.isArray(data.detail) ? data.detail.map(d => d.msg).join('; ') : data.detail;

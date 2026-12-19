@@ -230,17 +230,12 @@ def fallback_answer(transcript: str, question: str) -> str:
 
 
 async def summarize(transcript: str):
-    """Preserve (summary_text, source), including the existing local fallback."""
-    try:
-        return await _summary_gemini(SUMMARY_PROMPT.format(transcript=transcript)), "gemini"
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        logger.warning(
-            "summary_fallback provider=gemini status=%s error_type=%s",
-            _status_code(exc), type(exc).__name__,
-        )
-        return fallback_summary(transcript), "fallback"
+    """Compatibility entry point; the provider layer owns selection and fallback."""
+    if __package__:
+        from .summarizer import summarize as summarize_with_provider
+    else:
+        from summarizer import summarize as summarize_with_provider
+    return await summarize_with_provider(transcript)
 
 
 async def answer(transcript: str, question: str):
