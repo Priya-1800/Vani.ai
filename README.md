@@ -1,88 +1,171 @@
 # Vani.ai
 
-Real-time multilingual captioning for talks and meetings. A presenter speaks, the audience sees live text in their own room, and Gemini can turn the transcript into a summary with action items.
+Real-time multilingual captioning for talks and meetings, built with FastAPI and WebSockets. A presenter streams microphone audio, viewers join a room for live captions, and the transcript can become an executive summary with action items.
 
-Built by Priya Thakur (AI/ML, backend, systems and research) and Vaishali Nikalje (frontend and UI/UX) as a final-year capstone, and presented at ImCReTE 2026 in the paper *“Vani.ai Next Generation Multilingual Streaming Using Websockets and Edge Fallback”*. This repository is the software platform; it is under active development.
+**Live demo:** [vani-ai-kappa.vercel.app](https://vani-ai-kappa.vercel.app)
 
-## What it does today
+Built by **Priya Thakur** (AI/ML, backend, systems and research) and **Vaishali Nikalje** (frontend and UI/UX) as a final-year capstone. The project was published at **ImCReTE 2026** in the paper *“Vani.ai Next Generation Multilingual Streaming Using Websockets and Edge Fallback”*.
 
-- Streams the presenter’s microphone audio over a WebSocket to a FastAPI backend.
-- Forwards the audio to the Speechmatics real-time API with speaker diarization, a custom glossary (`additional_vocab`) and partial results for fast on-screen text.
-- Sends partial and final transcripts (with speaker labels) back to the presenter and broadcasts them to every audience page in the same room.
-- Translation to the audience’s language happens in the browser.
-- `POST /generate_summary` asks Gemini 2.5 Flash for an executive summary and action items.
+## Features
 
-## Architecture
+- **Live captions:** partial and final Speechmatics results, streamed to the presenter and everyone in the same room.
+- **Speaker labels:** Speechmatics speaker diarization displays labels such as “Speaker 1”.
+- **Custom glossary:** domain terms are sent as Speechmatics `additional_vocab`.
+- **50+ language choices:** the frontend offers more than 50 language choices. Recognition depends on Speechmatics support for the selected language; audience translation runs separately in the browser.
+- **On-device Whisper fallback:** the presenter loads `whisper-base.en`; a network-offline event navigates to the edge page, which uses `whisper-tiny.en`. These existing models are **English-only**. Download and open the edge page while online first: a first-time model/CDN download cannot work without a connection. Browser caching, available memory and device speed affect offline operation; this is not a guarantee of uninterrupted captioning or offline audience delivery.
+- **Summaries and action items:** `POST /generate_summary` uses Gemini, with a basic extractive fallback when Gemini is unavailable.
+- **Audience tools:** transcript Q&A, reactions, browser-local history and TXT export.
+
+## Architecture today
 
 ```mermaid
-flowchart LR
-    P[Presenter browser<br/>presenter.html] -- "PCM 16 kHz over /ws/audio" --> A[FastAPI<br/>main.py]
-    A --> R[AudioPipeline<br/>processor.py]
-    R -- "WebSocket" --> S[(Speechmatics<br/>real-time API)]
-    S -- "partial / final text + speaker" --> R
-    R --> P
-    R --> M[ConnectionManager<br/>connection.py]
-    M -- "/ws/audience/{room}" --> U[Audience browsers<br/>audience.html]
-    P -- "POST /generate_summary" --> A
-    A --> G[(Gemini API)]
+flowchart TD
+    P["Presenter browser"] -->|"16 kHz PCM: /ws/audio"| A["FastAPI: app/main.py"]
+    A <-->|"AudioPipeline: app/processor.py"| S["Speechmatics live API"]
+    A --> M["ConnectionManager: app/connection.py"]
+    M <-->|"Optional cross-instance pub/sub"| R["Redis"]
+    M -->|"/ws/audience/{room}"| U["Audience browsers"]
+    P -->|"POST /generate_summary"| A
+    U -->|"POST /ask"| A
+    A --> G["Gemini: app/ai.py"]
+    P -->|"Offline event: edge_test.html"| E["Whisper in the browser"]
 ```
 
-## Quick start
+Audience translation currently sends caption text from the browser to a Google Translate endpoint. Redis is optional for a single local process; use it when presenter and audience connections can land on different processes or serverless instances.
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `app/main.py` | FastAPI entry point, HTML routes, HTTP endpoints and WebSockets |
+| `app/ai.py` | Async Gemini calls, model selection and text-only fallback |
+| `app/processor.py` | Speechmatics audio pipeline and caption/speaker parsing |
+| `app/connection.py` | Room connections, reactions and optional Redis pub/sub |
+| `app/database.py` | Empty placeholder; no database setup is required |
+| `static/index.html` | Committed landing page, served at `/` and `/index.html` |
+| `static/presenter.html`, `static/audience.html` | Presenter and viewer interfaces |
+| `edge_test.html` | On-device Whisper test/fallback page |
+| `static/css/`, `static/js/`, `static/assets/` | Committed frontend resources |
+| `requirements.txt` | Backend dependencies |
+| `.env.example` | Safe configuration template; contains no credentials |
+
+The backend lives inside `app/`, not at the repository root. Start it as `app.main:app`.
+
+## Local setup
+
+Use Python **3.11 or newer**, Git, and a modern browser with microphone and WebAssembly support.
+
+### Windows PowerShell
+
+```powershell
+git clone https://github.com/Priya-1800/Vani.ai.git
+cd Vani.ai
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+# Edit .env in your editor; keep your real keys private.
+.\.venv\Scripts\python.exe -X utf8 -m uvicorn app.main:app --reload
+```
+
+Use `py -3.11` instead if Python 3.11 is installed. Calling the virtual environment's Python directly avoids PowerShell activation-policy issues. UTF-8 mode keeps the existing emoji log messages working in Windows terminals.
+
+### macOS / Linux
 
 ```bash
 git clone https://github.com/Priya-1800/Vani.ai.git
 cd Vani.ai
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env               # then fill in your keys
-uvicorn app.main:app --reload
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+cp .env.example .env
+# Edit .env in your editor; keep your real keys private.
+.venv/bin/python -X utf8 -m uvicorn app.main:app --reload
 ```
 
-Open `http://localhost:8000/presenter.html` to present and `http://localhost:8000/audience.html` to watch.
+### Try it
 
-## Configuration
+1. Open [http://localhost:8000/](http://localhost:8000/). Allow the microphone when requested. Use localhost locally and HTTPS on hosted sites.
+2. Add your Speechmatics API key and real-time WebSocket URL to `.env`, then restart the server. Add `GEMINI_API_KEY` for AI summaries/Q&A. No AWS account is needed for the existing app.
+3. Open `/presenter.html`, generate an invite code, choose the spoken language and optional glossary, and start the microphone.
+4. Open `/audience.html` in another tab, enter the same code, and join. Choose a translation language if needed.
+5. Stop the session and generate a summary. The frontend marks a basic fallback summary when Gemini is unavailable.
+6. To try local Whisper, open `/edge_test.html` while online, boot the local model and allow it to finish downloading before testing offline.
 
-| Variable | Purpose |
-|---|---|
-| `SPEECHMATICS_API_KEY` | Speechmatics real-time API token |
-| `SPEECHMATICS_URL` | Speechmatics real-time WebSocket URL for your region |
-| `GEMINI_API_KEY` | Gemini API key for summaries and Vani Bot. Without it (or if Gemini fails) both fall back to a simple answer built from the transcript |
-| `GEMINI_MODEL` | Optional. Pin a Gemini model name. By default the newest stable `gemini-X.Y-flash` model available to the key is used, so retired model names don't break summaries |
-| `REDIS_URL` | Redis connection URL. Required on Vercel so the presenter and viewers share a room across function instances. Optional locally. |
-| `APP_API_KEY` | Optional. If set, `/generate_summary` requires an `X-API-Key` header |
+You can open the pages and use the extractive summary fallback without provider credentials. **Cloud live captions require Speechmatics credentials.** Edge fallback requires its browser-side dependencies to be available.
 
-## Saved data
+## Environment variables
 
-Saved transcripts (only those saved with the Save button), Settings (glossary, default language) and Profile are stored in the browser's localStorage. Stopping or closing the page with an unsaved transcript shows a reminder instead of saving silently. There are no accounts, so they stay on the device where they were created.
+Copy `.env.example` to `.env`; never commit the filled-in file. The backend reads configuration from environment variables using python-dotenv locally. Hosting secrets belong in the host's environment settings.
 
-## Deploying to Vercel
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SPEECHMATICS_API_KEY` | Empty | Required for cloud live captioning |
+| `SPEECHMATICS_URL` | Empty | Real-time WebSocket endpoint for your Speechmatics region |
+| `GEMINI_API_KEY` | Empty | Summaries and audience Q&A; absent/failed calls use extractive fallback |
+| `GEMINI_MODEL` | Empty | Optional preferred model, such as `gemini-2.5-flash` if available to your key. The existing helper chooses an available Flash model when needed |
+| `REDIS_URL` | Empty | Optional locally; required to share room messages across processes/instances |
+| `KV_URL` | Empty | Legacy Redis URL alias, used only if `REDIS_URL` is absent |
+| `USE_BEDROCK` | `false` | Reserved for Phase 2; not connected to runtime behavior yet |
+| `USE_S3` | `false` | Reserved for Phase 3; not connected to runtime behavior yet |
+| `USE_TRANSCRIBE` | `false` | Reserved for Phase 4; not connected to runtime behavior yet |
 
-The app deploys as one Vercel Function (`app/main.py`), and the GitHub Actions workflow in `.github/workflows/deploy.yml` deploys every push to `main`.
+`.gitignore` ignores `.env` and `.env*` while explicitly allowing `.env.example`. No application API-key authentication is implemented at present; the old `APP_API_KEY` template entry has been removed because it did not protect the endpoint. Keep usage limits in mind when sharing a public demo.
 
-1. Run `vercel link` once and add three repository secrets under **Settings > Secrets and variables > Actions**: `VERCEL_TOKEN` (from vercel.com/account/tokens), and `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` (from `.vercel/project.json`).
-2. Add a Redis database to the Vercel project (for example Upstash Redis from the Vercel Marketplace) so that `REDIS_URL` is set.
-3. Set `SPEECHMATICS_API_KEY`, `SPEECHMATICS_URL` and `GEMINI_API_KEY` under the Vercel project's **Settings > Environment Variables**.
+## API compatibility
 
-Things to know about WebSockets on Vercel:
+| Route | Transport | Existing request / response |
+| --- | --- | --- |
+| `/`, `/index.html`, `/presenter.html`, `/audience.html`, `/edge_test.html`, `/legal.html` | GET | HTML pages |
+| `/ws/audio` | WebSocket | First send `{"source":"en","target":"hi","glossary":[],"room":"default"}`, then binary PCM |
+| `/ws/audience/{room}` | WebSocket | Captions for a room; viewers may send reactions |
+| `/generate_summary` | POST | `{"full_text":"..."}` → `{"summary":"...","source":"gemini"}` or source `"fallback"` |
+| `/ask` | POST | `{"question":"...","transcript":"..."}` → `{"answer":"...","source":"..."}` |
+| `/contact` | POST | `{"name":"...","email":"...","message":"..."}` → `{"ok":true}` |
+| `/docs` | GET | Interactive FastAPI documentation |
 
-- Each connection is pinned to one function instance, and the presenter and viewers can land on different instances. Rooms are shared through Redis pub/sub, which is why `REDIS_URL` is required there.
-- Vercel closes every connection when the function reaches `maxDuration` (300 seconds in `vercel.json`). The presenter and audience pages reconnect automatically. The presenter's reconnect starts a new Speechmatics session, so about a second of audio can be lost and speaker labels (S1, S2) may restart.
+Current summary input length is 1–60,000 characters. Phase 1 will address whitespace-only input, retry behavior, logging and error handling while preserving response compatibility.
 
-## API
+## Data and privacy
 
-| Route | Type | Description |
-|---|---|---|
-| `/presenter.html`, `/audience.html`, `/edge_test.html`, `/legal.html` | GET | Frontend pages |
-| `/ws/audio` | WebSocket | Presenter audio. First message is JSON: `{"source": "en", "target": "hi", "glossary": [], "room": "default"}`, then binary PCM |
-| `/ws/audience/{room}` | WebSocket | Audience stream for a room. Viewers may send `{"type": "reaction", "emoji": "👏"}` (❤️ 👏 🤔 🚀), which is forwarded to the host |
-| `/generate_summary` | POST | Body `{"full_text": "..."}` returns `{"summary": "...", "source": "gemini" or "fallback"}` |
-| `/ask` | POST | Vani Bot. Body `{"question": "...", "transcript": "..."}` returns `{"answer": "...", "source": ...}` |
-| `/contact` | POST | Landing-page contact form. Body `{"name", "email", "message"}`. Stored in the Redis list `vani:contact` (latest 500); read them in the Upstash console |
-| `/docs` | GET | Interactive API documentation (FastAPI) |
+Presenter history is saved to this browser's localStorage when the presenter uses Save. Audience history is saved locally when leaving/closing the viewer page. Settings and profile also stay in localStorage. Clearing browser storage removes this history; there are no user accounts or cross-device history.
 
-## Author
+Cloud audio is sent to Speechmatics; summaries/Q&A send transcript text to Gemini; audience translation sends caption text to the translation service. Once loaded, the edge Whisper model processes audio on the device, but initial model/library downloads require network access. Local mode does not broadcast captions to disconnected audience devices.
+
+If Redis is configured, room messages pass through it and the contact form retains up to 500 messages in `vani:contact`. Without Redis, contact details are written to server logs instead. Existing code can log room/glossary information and provider errors. Avoid confidential recordings or messages without participants' consent.
+
+**S3 session storage and audio-file uploads are not implemented yet.** Their retention, download permissions and deletion controls will be documented when those phases are approved.
+
+## Deployment and costs
+
+The existing demo uses Vercel. Its workflow in `.github/workflows/deploy.yml` deploys pushes to `main`; pull requests targeting `main` can create previews. Work on `aws-integration` is kept separate from production.
+
+For the existing deployment:
+
+1. Use `vercel link` and configure repository Actions secrets `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`.
+2. Set Speechmatics/Gemini keys and `REDIS_URL` in the Vercel project's environment variables. Keep preview credentials separate from production credentials.
+3. Ensure Fluid compute is enabled for WebSocket hosting. See [Vercel's WebSocket documentation](https://vercel.com/docs/functions/websockets).
+4. `vercel.json` currently requests a 300-second function duration. Browsers already reconnect after socket drops; a new Speechmatics session can restart speaker numbering and lose some audio around reconnection.
+
+**Potential charges today:** Speechmatics audio processing, Gemini requests, Redis operations/storage, and hosting usage, depending on your accounts and allowances. Whisper has no inference API bill, but uses device CPU/memory and downloads model files.
+
+**Phase 0 AWS resources and IAM permissions: none.** It makes no AWS calls and needs no AWS console setup or IAM policy. Later phases will add opt-in AWS providers, exact console instructions, narrowly scoped policies, costs and cleanup steps before use.
+
+## Phased AWS integration
+
+| Phase | Scope |
+| --- | --- |
+| 0 | Repository hygiene, setup documentation and tracked-file checks |
+| 1 | Reliable summaries without blocking caption streams |
+| 2 | Bedrock/Gemini provider interface and fallback |
+| 3 | Private S3 session storage and download links |
+| 4 | Direct-to-S3 audio uploads and batch transcription |
+| 5 | Mocked tests, final AWS setup/cost/cleanup documentation |
+
+Pause for approval after each phase. AWS flags stay disabled by default. Existing API response formats remain unchanged unless approved.
+
+## Authors
 
 Priya Thakur · [GitHub](https://github.com/Priya-1800) · [LinkedIn](https://www.linkedin.com/in/priya-thakur-8701a1272)
 
-Licensed under the MIT License.
+Vaishali Nikalje · Frontend and UI/UX
+
+A license file is not currently included in this repository.
