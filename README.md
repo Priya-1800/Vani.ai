@@ -13,7 +13,7 @@ Built by **Priya Thakur** (AI/ML, backend, systems and research) and **Vaishali 
 - **Custom glossary:** domain terms are sent as Speechmatics `additional_vocab`.
 - **50+ language choices:** the frontend offers more than 50 language choices. Recognition depends on Speechmatics support for the selected language; audience translation runs separately in the browser.
 - **On-device Whisper fallback:** the presenter loads `whisper-base.en`; a network-offline event navigates to the edge page, which uses `whisper-tiny.en`. These existing models are **English-only**. Download and open the edge page while online first: a first-time model/CDN download cannot work without a connection. Browser caching, available memory and device speed affect offline operation; this is not a guarantee of uninterrupted captioning or offline audience delivery.
-- **Summaries and action items:** `POST /generate_summary` uses Gemini, with a basic extractive fallback when Gemini is unavailable.
+- **Summaries and action items:** `POST /generate_summary` uses Gemini by default or optional Bedrock, with a basic extractive fallback when cloud providers are unavailable.
 - **Audience tools:** transcript Q&A, reactions, browser-local history and TXT export.
 
 ## Architecture today
@@ -180,6 +180,8 @@ AWS clients and credentials are loaded only when Bedrock is explicitly enabled. 
 
 A model invocation can incur token charges. A fallback can incur both a Bedrock charge and Gemini charges. No AWS resources are provisioned by this code.
 
+Follow [the Mumbai Bedrock setup guide](docs/aws-bedrock-setup.md) for exact console steps, model access/routing, credential options, costs and cleanup. The scoped runtime policy is [bedrock-nova-lite-mumbai.example.json](iam/bedrock-nova-lite-mumbai.example.json); replace its example account ID before applying it. See [Phase 2 validation](docs/phase2-validation.md) for the 30-test result and host limitations.
+
 ## Data and privacy
 
 Presenter history is saved to this browser's localStorage when the presenter uses Save. Audience history is saved locally when leaving/closing the viewer page. Settings and profile also stay in localStorage. Clearing browser storage removes this history; there are no user accounts or cross-device history.
@@ -203,7 +205,7 @@ For the existing deployment:
 
 **Potential charges today:** Speechmatics audio processing, Gemini requests, Redis operations/storage, and hosting usage, depending on your accounts and allowances. Whisper has no inference API bill, but uses device CPU/memory and downloads model files.
 
-**Phase 0 AWS resources and IAM permissions: none.** It makes no AWS calls and needs no AWS console setup or IAM policy. Later phases will add opt-in AWS providers, exact console instructions, narrowly scoped policies, costs and cleanup steps before use.
+**Phase 0 AWS resources and IAM permissions: none.** It makes no AWS calls and needs no AWS console setup or IAM policy. Optional Bedrock summaries are implemented in Phase 2; its setup guide includes console instructions, a scoped policy, costs and cleanup. S3 and Transcribe remain deferred.
 
 ## Phased AWS integration
 
