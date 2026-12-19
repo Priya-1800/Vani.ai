@@ -129,7 +129,7 @@ def failure_reason(exc):
     error = response.get("Error", {}) if isinstance(response, dict) else {}
     code = error.get("Code")
     if code in {"AccessDenied", "NoSuchBucket", "InvalidAccessKeyId", "ExpiredToken", "SlowDown",
-                "RequestTimeout", "NoSuchPublicAccessBlockConfiguration",
+                "RequestTimeout", "NoSuchPublicAccessBlockConfiguration", "NoSuchLifecycleConfiguration",
                 "ServerSideEncryptionConfigurationNotFoundError"}:
         return code
     return type(exc).__name__

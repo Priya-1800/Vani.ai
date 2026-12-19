@@ -101,12 +101,27 @@ class RateLimitTests(unittest.IsolatedAsyncioTestCase):
         limiter = rate_limit.Limiter(redis_client=type("Broken", (), {
             "eval": AsyncMock(side_effect=RuntimeError("SECRET redis credential"))
         })())
+        limiter._mode = "redis"
         with patch.object(rate_limit, "service", return_value=limiter), \
                 self.assertLogs("vani.limits", "WARNING") as logs:
             with self.assertRaises(HTTPException) as raised:
                 await rate_limit.enforce(request())
         self.assertEqual(raised.exception.status_code, 503)
         self.assertNotIn("SECRET", str(raised.exception.detail) + str(logs.output))
+
+
+    async def test_unavailable_guard_stops_both_paid_handlers(self):
+        broken = type("BrokenLimiter", (), {"check": AsyncMock(side_effect=RuntimeError("Unavailable"))})()
+        api = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test")
+        self.addAsyncCleanup(api.aclose)
+        with patch.object(rate_limit, "service", return_value=broken), \
+                patch.object(main.ai, "summarize", new_callable=AsyncMock) as summary, \
+                patch.object(main.ai, "answer", new_callable=AsyncMock) as answer:
+            for route, body in (("/generate_summary", {"full_text": "Notes"}),
+                                ("/ask", {"question": "Who?", "transcript": "Notes"})):
+                self.assertEqual((await api.post(route, json=body)).status_code, 503)
+        summary.assert_not_awaited()
+        answer.assert_not_awaited()
 
     async def test_contact_logs_neither_identity_nor_message_even_on_failure(self):
         api = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test")
@@ -143,15 +158,15 @@ class RateLimitTests(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(os.getenv("TEST_RATE_LIMIT_REDIS_URL"), "CI supplies an isolated real Redis service")
 class SharedRedisTests(unittest.IsolatedAsyncioTestCase):
     async def test_atomic_lua_limit_across_two_instances(self):
-        from redis.asyncio import Redis
-        clients = [Redis.from_url(os.environ["TEST_RATE_LIMIT_REDIS_URL"], decode_responses=True)
-                   for _ in range(2)]
-        for client in clients:
-            self.addAsyncCleanup(client.aclose)
         namespace = "test-" + uuid4().hex
-        with patch.dict(os.environ, {"RATE_LIMIT_NAMESPACE": namespace, "RATE_LIMIT_BACKEND": "redis"}):
-            limiters = [rate_limit.Limiter(rate_limit.Settings(100, 100, 100, 100, 4), client)
-                        for client in clients]
+        with patch.dict(os.environ, {
+            "RATE_LIMIT_NAMESPACE": namespace, "RATE_LIMIT_BACKEND": "redis",
+            "RATE_LIMIT_REDIS_URL": os.environ["TEST_RATE_LIMIT_REDIS_URL"],
+        }):
+            limiters = [rate_limit.Limiter(rate_limit.Settings(100, 100, 100, 100, 4))
+                        for _ in range(2)]
+        for limiter in limiters:
+            self.addAsyncCleanup(limiter.close)
         results = await asyncio.gather(*(
             limiters[i % 2].check("/ask" if i % 2 else "/generate_summary", f"192.0.2.{i+1}")
             for i in range(20)

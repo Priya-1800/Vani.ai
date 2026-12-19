@@ -60,7 +60,7 @@ The backend lives inside `app/`, not at the repository root. Start it as `app.ma
 
 ## Local setup
 
-Use Python **3.11 or newer**, Git, and a modern browser with microphone and WebAssembly support.
+Use the pinned Python **3.12** (the code requires at least 3.11), Git, and a modern browser with microphone and WebAssembly support.
 
 ### Windows PowerShell
 
@@ -74,7 +74,7 @@ Copy-Item .env.example .env
 .\.venv\Scripts\python.exe -X utf8 -m uvicorn app.main:app --reload
 ```
 
-Use `py -3.11` instead if Python 3.11 is installed. Calling the virtual environment's Python directly avoids PowerShell activation-policy issues. UTF-8 mode keeps the existing emoji log messages working in Windows terminals.
+CI and Vercel read `.python-version`, pinned to 3.12. Calling the virtual environment's Python directly avoids PowerShell activation-policy issues. UTF-8 mode keeps the existing emoji log messages working in Windows terminals.
 
 ### macOS / Linux
 
@@ -132,7 +132,7 @@ Copy `.env.example` to `.env`; never commit the filled-in file. The backend read
 | `S3_MAX_TRANSCRIPT_CHARS` | `500000` | Cloud transcript limit (1,000–2,000,000 characters); summary API retains its 60,000-character limit |
 | `USE_TRANSCRIBE` | `false` | Reserved for Phase 4; not connected to runtime behavior yet |
 
-`.gitignore` ignores `.env` and `.env*` while explicitly allowing `.env.example`. No application API-key authentication is implemented at present; the old `APP_API_KEY` template entry has been removed because it did not protect the endpoint. Keep usage limits in mind when sharing a public demo.
+`.gitignore` ignores `.env` and `.env*` while explicitly allowing `.env.example`. The AI routes remain public, with per-IP minute/day limits and a shared combined daily allowance. Vercel requires shared Redis counters and fails closed if they are unavailable; local single-process development can use bounded in-memory counters. See the security guide before exposing paid providers. The old `APP_API_KEY` template entry was removed because it did not protect those endpoints.
 
 ## API compatibility
 
@@ -197,9 +197,9 @@ Follow [the Mumbai Bedrock setup guide](docs/aws-bedrock-setup.md) for exact con
 
 Local Save/History remains available. When `USE_S3=true` and storage is fully configured, the presenter also sees **Save to cloud**. This first saves locally, then explicitly asks for the host's cloud access code before uploading a snapshot. No recording/transcript is uploaded automatically on Stop, summary generation or page close.
 
-`app/storage.py` stores `transcript.json` and `summary.json` beneath `sessions/{server_generated_session_id}/`. Each save creates a new snapshot; it does not overwrite a previous save. A summary not generated yet is stored as empty text with a null source.
+`app/storage.py` stores `transcript.json`, `summary.json`, and a final `complete.json` marker beneath `sessions/{server_generated_session_id}/`. Links are served only for snapshots with the marker and both documents. Each save creates a new snapshot; it does not overwrite a previous save. A summary not generated yet is stored as empty text with a null source.
 
-The server checks the expected bucket owner, chosen region, all four Block Public Access settings, Bucket owner enforced ownership and SSE-S3 encryption. AWS work runs in two bounded worker threads per process, so it yields to caption tasks. Privacy checks are cached for at most 60 seconds per process. Uploads explicitly request `AES256` SSE-S3 and conditional creation.
+The server checks the expected bucket owner, region, all four public-access blocks, disabled ACLs, SSE-S3, disabled bucket versioning and an enabled seven-day lifecycle rule for `sessions/`. AWS work runs in two bounded worker threads per process, so it yields to caption tasks. Privacy checks are cached for at most 60 seconds per process. Uploads explicitly request `AES256` SSE-S3 and conditional creation.
 
 New endpoints:
 - `GET /storage/config`: reports only whether optional storage is configured; initializes no AWS client.
@@ -208,7 +208,7 @@ New endpoints:
 
 `/generate_summary` retains its existing response. The new routes require a separate, server-only `SESSION_STORAGE_API_KEY`; browser users enter that code, never AWS credentials. This is a shared trusted-host access code, not per-user accounts: all holders are authorized to access saved sessions. Download links are bearer credentials and work without the access code until they expire, normally up to 5 minutes. Temporary AWS credentials may shorten that time.
 
-Saved browser history retains only the cloud session ID/reference, not access codes or signed URLs. Its cloud-download action asks for the code again. Deleting browser history does not delete S3 objects. Files persist until the bucket owner deletes them or explicitly configures retention; link expiry does not delete files or copies already downloaded.
+Saved browser history retains only the cloud session ID/reference, not access codes or signed URLs. Its cloud-download action asks for the code again. Deleting browser history does not delete S3 objects. The required lifecycle rule makes cloud files eligible for deletion after seven days; S3 deletion is asynchronous and has no exact completion deadline. Link expiry does not delete files or downloaded copies.
 
 No bucket or policy is created automatically. Leave storage disabled until the private bucket and scoped IAM policy are ready. S3 storage, requests and data transfer can incur charges. A failed/timed-out multi-object save can leave a partial or completed snapshot; local Save is preserved and no download links are returned for an incomplete pair.
 
@@ -220,9 +220,17 @@ Presenter history is saved to this browser's localStorage when the presenter use
 
 Cloud audio is sent to Speechmatics; summaries send transcript text to the configured provider(s), and Q&A sends it to Gemini; audience translation sends caption text to the translation service. Once loaded, the edge Whisper model processes audio on the device, but initial model/library downloads require network access. Local mode does not broadcast captions to disconnected audience devices.
 
-If Redis is configured, room messages pass through it and the contact form retains up to 500 messages in `vani:contact`. Without Redis, contact details are written to server logs instead. Existing code can log room/glossary information and provider errors. Avoid confidential recordings or messages without participants' consent.
+If Redis is configured, room messages pass through it and the contact form retains up to 500 messages in `vani:contact`. Without Redis, contact messages are not retained. Contact logs contain status/error types only, without names, emails or message text. AI IP-derived rate counters expire within about one day. Existing code can log room/glossary information and provider errors. Avoid confidential recordings or messages without participants' consent.
 
 **Optional S3 session snapshots are implemented in Phase 3.** Audio-file uploads and Amazon Transcribe remain deferred to Phase 4.
+
+## Security fixes and free-only operation
+
+**No out-of-pocket AWS spending is authorized.** Keep all AWS flags false. No account budget, lifecycle rule, IAM identity, S3 object or model request is created automatically. AWS credits cover eligible usage only; verify the actual account plan, balance and expiry before considering a live test. Do not upgrade to Paid to run this project.
+
+See [security and free-usage setup](docs/security-and-free-usage.md) for zero-spend email alerts (free without actions/reports), per-IP/global AI limits, Vercel shared-Redis requirements, scoped IAM policies, seven-day retention and credential rotation/OIDC limitations. Gemini/Speechmatics and any existing Redis host have separate quotas and billing; AWS credits do not establish that those services are free.
+
+The AI limits default to summary 5/minute and 30/day per IP, Q&A 20/minute and 100/day per IP, and 200 requests/day combined across all clients when Redis is used. These are request limits, not a dollar cap. Excess requests receive 429 with Retry-After. Captions and existing successful API response shapes are unchanged.
 
 ## Deployment and costs
 

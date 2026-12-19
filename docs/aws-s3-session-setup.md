@@ -1,6 +1,6 @@
 # Phase 3: private S3 session snapshots in Mumbai
 
-This phase adds an optional cloud archive. No bucket, policy or credential is created automatically. `USE_S3=false` remains the default. Existing live captions, edge fallback, local Save/History and summary responses continue to work.
+This phase adds an optional cloud archive. **Current project constraint: no paid AWS usage. Keep storage off; do not create resources or run billable tests unless the account's Free-plan/credit eligibility is verified.** No bucket, policy or credential is created automatically. `USE_S3=false` remains the default. Existing live captions, edge fallback, local Save/History and summary responses continue to work.
 
 ## What is saved and when
 
@@ -46,7 +46,7 @@ Open [`iam/s3-session-bucket-policy.example.json`](../iam/s3-session-bucket-poli
 
 In **S3 → your bucket → Permissions → Bucket policy → Edit**, paste the customized policy, validate and save it.
 
-The two statements deny non-HTTPS requests and session PUTs that do not explicitly request SSE-S3. `Principal: "*"` appears only in Deny statements; this policy grants no public access. Keep Block Public Access enabled. The encryption-header condition applies only to writes, so ordinary presigned GET downloads do not need an encryption header. [S3 policy condition examples](https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html).
+The bucket policy's two statements deny non-HTTPS requests and session PUTs that do not explicitly request SSE-S3. `Principal: "*"` appears only in Deny statements; this policy grants no public access. Keep Block Public Access enabled. The encryption-header condition applies only to writes, so ordinary presigned GET downloads do not need an encryption header. [S3 policy condition examples](https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html).
 
 Use this on the dedicated learning bucket. When editing an existing bucket, preserve its other required statements rather than replacing them blindly.
 
@@ -72,6 +72,10 @@ The policy permits:
 It grants no bucket administration, bucket listing, object deletion, KMS, Transcribe or IAM management rights. Bedrock permissions remain a separate policy. [S3 action/resource scope](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-policy-language-overview.html).
 
 Because listing is deliberately absent, S3 may return AccessDenied rather than NotFound for an unknown object. The API returns a safe storage error in that case instead of guessing whether the file exists.
+
+## Required retention before configuring storage
+
+Follow [the exact lifecycle console steps](security-and-free-usage.md#session-completion-and-seven-day-retention) and apply the reviewed [seven-day rule](../infra/s3-session-lifecycle.json) to the dedicated bucket. The server now requires versioning to have never been enabled and verifies this rule. Runtime IAM includes the two additional read permissions; editing the rule belongs only to the [setup identity](../iam/s3-session-retention-setup.example.json). S3 expiration is asynchronous. Do not paste a lifecycle configuration over unrelated existing rules.
 
 ## 4. Configure the server and cloud access code
 
@@ -109,7 +113,7 @@ For a Vercel preview: **Project → Settings → Environment Variables**. Add co
 4. Read the upload notice, paste the application's cloud access code, then choose **Save snapshot**.
 5. Use **Download transcript JSON** or **Download summary JSON**. These are direct S3 GET links, not public bucket URLs.
 6. In **Saved**, use the cloud-download action to request new links later. The access code is requested again.
-7. Using the bucket owner's console identity, check `sessions/{returned session ID}/` contains both JSON files. Object properties should show SSE-S3 encryption.
+7. Using the bucket owner's console identity, check `sessions/{returned session ID}/` contains both JSON documents plus the final `complete.json` marker. Object properties should show SSE-S3 encryption.
 
 New API contract:
 
@@ -130,17 +134,17 @@ POST accepts `full_text`, optional `summary`, `summary_source`, `local_session_i
 - Link expiry does not delete objects or downloaded copies. Disabling storage or rotating the app code stops new app access; it does not revoke already-issued S3 URLs.
 - Local-history deletion removes only the browser copy/reference and explicitly says cloud snapshots remain.
 - Each click creates a new snapshot; the app does not overwrite previous snapshots and local history tracks the latest reference. Earlier snapshots remain in the bucket.
-- Two object PUTs are not a transaction. A failed or timed-out save may leave a partial/complete private snapshot even when the UI received no links. Manual retry creates a new ID and can duplicate data; the bucket owner can inspect session metadata to reconcile.
+- Three object PUTs are not a transaction. The final completion marker is required before the app serves downloads. A failed or timed-out save may leave a partial/complete private snapshot even when the UI received no links. Manual retry creates a new ID and can duplicate data; the bucket owner can inspect session metadata to reconcile.
 - A running SDK write cannot be stopped by an asyncio timeout. Two in-flight jobs per process cap background work; later requests receive a clear unavailable response while slots are occupied. This is not an account-wide spending cap.
 - New storage logs contain safe failure reasons/latency, not transcript text, access codes or signed URLs. Do not enable raw SDK debug logging with sensitive sessions.
-- Sessions are retained until you delete them or deliberately configure a lifecycle policy. Automatic audio-file expiry will be addressed separately in Phase 4.
+- The required lifecycle rule makes all session files, including incomplete saves, eligible for deletion after seven days. Deletion is asynchronous; contact the owner for earlier removal. Audio uploads remain deferred.
 - Current cloud references resolve against the configured bucket; keep that bucket/region available if you want old browser references to work.
 
 ## Cost and cleanup
 
-S3 costs can include stored bytes, PUT requests, HEAD/GET/control requests and outbound downloads. Each successful snapshot uses two PUTs. Link renewal checks two objects; privacy settings add four bucket reads when the per-process 60-second cache expires. Signing itself does not upload/download the JSON. SSE-S3 avoids KMS key/request charges.
+S3 costs can include stored bytes, PUT requests, HEAD/GET/control requests and outbound downloads. Each successful snapshot uses three PUTs, including a final completion marker. Link renewal checks three objects; privacy/retention settings add six bucket reads when the per-process 60-second cache expires. Signing itself does not upload/download the JSON. SSE-S3 avoids KMS key/request charges.
 
-For planning, 1,000 snapshots averaging 100 KB for both files total about 100 MB of stored JSON, plus 2,000 PUTs. Actual cost depends on Mumbai's current rates, retention and download volume; use the [S3 pricing page](https://aws.amazon.com/s3/pricing/) or AWS calculator. Storage continues to accrue until objects are removed.
+For planning, 1,000 snapshots averaging 100 KB for both files total about 100 MB of stored JSON, plus 3,000 PUTs (including the small completion markers). Actual cost depends on Mumbai's current rates, retention and download volume; use the [S3 pricing page](https://aws.amazon.com/s3/pricing/) or AWS calculator. Storage continues to accrue until objects are removed.
 
 To stop usage, set `USE_S3=false` and restart/redeploy; already running writes may finish. Remove the app access code and unused AWS secrets from the preview when no longer needed.
 

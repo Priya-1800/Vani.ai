@@ -132,7 +132,7 @@ class Limiter:
                     raise RuntimeError("Redis rate-limit configuration is missing")
                 from redis.asyncio import Redis
                 from redis.backoff import NoBackoff
-                from redis.retry import Retry
+                from redis.asyncio.retry import Retry
                 self._redis = Redis.from_url(
                     self._url, decode_responses=True, socket_connect_timeout=1,
                     socket_timeout=1, retry=Retry(NoBackoff(), 0),
