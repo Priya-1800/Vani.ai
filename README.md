@@ -27,6 +27,9 @@ flowchart TD
     M -->|"/ws/audience/{room}"| U["Audience browsers"]
     P -->|"POST /generate_summary"| A
     U -->|"POST /ask"| A
+    A -->|"USE_S3=true + access code"| C["Session storage: app/storage.py"]
+    C --> S3["Private S3 session JSON"]
+    P -->|"Presigned download"| S3
     A --> H["Provider selection: app/summarizer.py"]
     H -->|"Default or fallback"| G["Gemini: app/ai.py"]
     H -->|"USE_BEDROCK=true"| B["Bedrock Converse"]
@@ -42,6 +45,7 @@ Audience translation currently sends caption text from the browser to a Google T
 | `app/main.py` | FastAPI entry point, HTML routes, HTTP endpoints and WebSockets |
 | `app/ai.py` | Async Gemini calls, model selection and text-only fallback |
 | `app/summarizer.py` | Summary provider interface, Bedrock Converse and provider fallback |
+| `app/storage.py` | Private S3 session snapshots and short-lived download links |
 | `app/processor.py` | Speechmatics audio pipeline and caption/speaker parsing |
 | `app/connection.py` | Room connections, reactions and optional Redis pub/sub |
 | `app/database.py` | Empty placeholder; no database setup is required |
@@ -118,7 +122,14 @@ Copy `.env.example` to `.env`; never commit the filled-in file. The backend read
 | `BEDROCK_MAX_OUTPUT_TOKENS` | `768` | Generated-token cap (64–2048) |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Empty | Optional server-only credentials; boto3 also supports roles and temporary credentials |
 | `AWS_PROFILE` | Unset | Optional local credential/SSO profile; template example is commented out |
-| `USE_S3` | `false` | Reserved for Phase 3; not connected to runtime behavior yet |
+| `USE_S3` | `false` | Optional, access-code-protected cloud session snapshots |
+| `S3_REGION` | Template: `ap-south-1` | Bucket region; falls back to AWS_REGION/AWS_DEFAULT_REGION if absent |
+| `S3_BUCKET` | Empty | Dedicated dotless, lowercase bucket name |
+| `S3_EXPECTED_BUCKET_OWNER` | Empty | Expected 12-digit account ID, required to prevent using the wrong bucket owner |
+| `SESSION_STORAGE_API_KEY` | Empty | Separate server-configured host access code, at least 32 bytes; not an AWS credential |
+| `S3_PRESIGNED_URL_TTL_S` | `300` | Requested download lifetime (60–900 seconds) |
+| `S3_TIMEOUT_S` | `10` | Server wait for a cloud operation (1–30 seconds) |
+| `S3_MAX_TRANSCRIPT_CHARS` | `500000` | Cloud transcript limit (1,000–2,000,000 characters); summary API retains its 60,000-character limit |
 | `USE_TRANSCRIBE` | `false` | Reserved for Phase 4; not connected to runtime behavior yet |
 
 `.gitignore` ignores `.env` and `.env*` while explicitly allowing `.env.example`. No application API-key authentication is implemented at present; the old `APP_API_KEY` template entry has been removed because it did not protect the endpoint. Keep usage limits in mind when sharing a public demo.
@@ -182,6 +193,25 @@ A model invocation can incur token charges. A fallback can incur both a Bedrock 
 
 Follow [the Mumbai Bedrock setup guide](docs/aws-bedrock-setup.md) for exact console steps, model access/routing, credential options, costs and cleanup. The scoped runtime policy is [bedrock-nova-lite-mumbai.example.json](iam/bedrock-nova-lite-mumbai.example.json); replace its example account ID before applying it. See [Phase 2 validation](docs/phase2-validation.md) for the 30-test result and host limitations.
 
+## Optional private session snapshots (Phase 3)
+
+Local Save/History remains available. When `USE_S3=true` and storage is fully configured, the presenter also sees **Save to cloud**. This first saves locally, then explicitly asks for the host's cloud access code before uploading a snapshot. No recording/transcript is uploaded automatically on Stop, summary generation or page close.
+
+`app/storage.py` stores `transcript.json` and `summary.json` beneath `sessions/{server_generated_session_id}/`. Each save creates a new snapshot; it does not overwrite a previous save. A summary not generated yet is stored as empty text with a null source.
+
+The server checks the expected bucket owner, chosen region, all four Block Public Access settings, Bucket owner enforced ownership and SSE-S3 encryption. AWS work runs in two bounded worker threads per process, so it yields to caption tasks. Privacy checks are cached for at most 60 seconds per process. Uploads explicitly request `AES256` SSE-S3 and conditional creation.
+
+New endpoints:
+- `GET /storage/config`: reports only whether optional storage is configured; initializes no AWS client.
+- `POST /sessions`: requires `Authorization: Bearer <cloud-access-code>`; saves a snapshot and returns its ID, transcript/summary download URLs and requested expiry.
+- `GET /sessions/{session_id}/downloads`: requires the same code; verifies both files exist and creates fresh links.
+
+`/generate_summary` retains its existing response. The new routes require a separate, server-only `SESSION_STORAGE_API_KEY`; browser users enter that code, never AWS credentials. This is a shared trusted-host access code, not per-user accounts: all holders are authorized to access saved sessions. Download links are bearer credentials and work without the access code until they expire, normally up to 5 minutes. Temporary AWS credentials may shorten that time.
+
+Saved browser history retains only the cloud session ID/reference, not access codes or signed URLs. Its cloud-download action asks for the code again. Deleting browser history does not delete S3 objects. Files persist until the bucket owner deletes them or explicitly configures retention; link expiry does not delete files or copies already downloaded.
+
+No bucket or policy is created automatically. Leave storage disabled until the private bucket and scoped IAM policy are ready. S3 storage, requests and data transfer can incur charges. A failed/timed-out multi-object save can leave a partial or completed snapshot; local Save is preserved and no download links are returned for an incomplete pair.
+
 ## Data and privacy
 
 Presenter history is saved to this browser's localStorage when the presenter uses Save. Audience history is saved locally when leaving/closing the viewer page. Settings and profile also stay in localStorage. Clearing browser storage removes this history; there are no user accounts or cross-device history.
@@ -190,7 +220,7 @@ Cloud audio is sent to Speechmatics; summaries send transcript text to the confi
 
 If Redis is configured, room messages pass through it and the contact form retains up to 500 messages in `vani:contact`. Without Redis, contact details are written to server logs instead. Existing code can log room/glossary information and provider errors. Avoid confidential recordings or messages without participants' consent.
 
-**S3 session storage and audio-file uploads are not implemented yet.** Their retention, download permissions and deletion controls will be documented when those phases are approved.
+**Optional S3 session snapshots are implemented in Phase 3.** Audio-file uploads and Amazon Transcribe remain deferred to Phase 4.
 
 ## Deployment and costs
 
@@ -205,7 +235,7 @@ For the existing deployment:
 
 **Potential charges today:** Speechmatics audio processing, Gemini requests, Redis operations/storage, and hosting usage, depending on your accounts and allowances. Whisper has no inference API bill, but uses device CPU/memory and downloads model files.
 
-**Phase 0 AWS resources and IAM permissions: none.** It makes no AWS calls and needs no AWS console setup or IAM policy. Optional Bedrock summaries are implemented in Phase 2; its setup guide includes console instructions, a scoped policy, costs and cleanup. S3 and Transcribe remain deferred.
+**Phase 0 AWS resources and IAM permissions: none.** It makes no AWS calls and needs no AWS console setup or IAM policy. Optional Bedrock summaries are implemented in Phase 2; its setup guide includes console instructions, a scoped policy, costs and cleanup. Private S3 snapshots are implemented in Phase 3; Transcribe remains deferred.
 
 ## Phased AWS integration
 

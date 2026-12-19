@@ -1,5 +1,6 @@
 import asyncio
 import json
+import hmac
 import logging
 import time
 from datetime import datetime, timezone
@@ -10,21 +11,23 @@ from dotenv import load_dotenv
 # Load .env before importing modules that read environment variables at import time.
 load_dotenv()
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, UUID4, field_validator
 
 # Locally we run "uvicorn app.main:app" (package import); Vercel loads app/main.py
 # with the app/ directory itself on sys.path (flat import). Support both.
 try:
-    from app import ai
+    from app import ai, storage
     from app.connection import manager
     from app.processor import AudioPipeline
 except ImportError:
     import ai
+    import storage
     from connection import manager
     from processor import AudioPipeline
 
@@ -67,6 +70,8 @@ class QuestionData(BaseModel):
 async def validation_error(request: Request, exc: RequestValidationError):
     if request.url.path == "/generate_summary":
         logger.warning("summary_rejected status=422 error_count=%d", len(exc.errors()))
+    if request.url.path.startswith("/sessions"):
+        logging.getLogger("vani.storage").warning("session_storage_rejected status=422 error_count=%d", len(exc.errors()))
     # Retain FastAPI's existing {"detail": [...]} validation response.
     return await request_validation_exception_handler(request, exc)
 
@@ -127,6 +132,65 @@ async def contact(data: ContactData):
         # No Redis configured (local development): the log line above is the only record.
         print(f"✉️ (not stored, no REDIS_URL) {entry}")
     return {"ok": True}
+
+
+# Optional cloud snapshots: all new operations require a server-configured code.
+storage_bearer = HTTPBearer(auto_error=False)
+
+
+def storage_authorized(credentials: HTTPAuthorizationCredentials | None = Depends(storage_bearer)):
+    if not storage.flag_enabled():
+        raise HTTPException(status_code=503, detail="Cloud session storage is disabled.")
+    try:
+        expected = storage.access_code()
+        storage.S3Settings.from_env()
+    except storage.StorageConfigurationError:
+        raise HTTPException(status_code=503, detail="Cloud session storage is not configured.") from None
+    if credentials is None or not hmac.compare_digest(
+        credentials.credentials.encode("utf-8"), expected.encode("utf-8")
+    ):
+        raise HTTPException(status_code=401, detail="A valid cloud access code is required.",
+                            headers={"WWW-Authenticate": "Bearer"})
+
+
+@app.get("/storage/config")
+async def storage_config():
+    return JSONResponse({"enabled": storage.configured()}, headers={"Cache-Control": "no-store"})
+
+
+async def storage_operation(action):
+    started = time.perf_counter()
+    try:
+        result = await action()
+    except asyncio.CancelledError:
+        raise
+    except storage.SessionNotFoundError:
+        raise HTTPException(status_code=404, detail="This saved session was not found.") from None
+    except TimeoutError:
+        logging.getLogger("vani.storage").warning("session_storage_timeout outcome=unknown")
+        raise HTTPException(status_code=504, detail="Cloud storage timed out. A save may have completed; your local copy is unchanged.") from None
+    except Exception as exc:
+        logging.getLogger("vani.storage").warning(
+            "session_storage_failed reason=%s latency_ms=%d",
+            storage.failure_reason(exc), int((time.perf_counter() - started) * 1000),
+        )
+        raise HTTPException(status_code=503, detail="Cloud storage is unavailable. Your local copy is unchanged.") from None
+    logging.getLogger("vani.storage").info(
+        "session_storage_completed latency_ms=%d", int((time.perf_counter() - started) * 1000)
+    )
+    return JSONResponse(result, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+@app.post("/sessions", dependencies=[Depends(storage_authorized)], status_code=201)
+async def save_session(data: storage.SessionPayload):
+    response = await storage_operation(lambda: storage.service().save(data))
+    response.status_code = 201
+    return response
+
+
+@app.get("/sessions/{session_id}/downloads", dependencies=[Depends(storage_authorized)])
+async def session_downloads(session_id: UUID4):
+    return await storage_operation(lambda: storage.service().downloads(str(session_id)))
 
 
 # Mount frontend files (for your CSS, JS, and Images)
