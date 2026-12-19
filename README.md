@@ -212,6 +212,8 @@ Saved browser history retains only the cloud session ID/reference, not access co
 
 No bucket or policy is created automatically. Leave storage disabled until the private bucket and scoped IAM policy are ready. S3 storage, requests and data transfer can incur charges. A failed/timed-out multi-object save can leave a partial or completed snapshot; local Save is preserved and no download links are returned for an incomplete pair.
 
+Follow [the Mumbai S3 setup guide](docs/aws-s3-session-setup.md) for exact console steps, the access code, environment settings, cost planning and cleanup. Customize the [runtime IAM policy](iam/s3-session-storage.example.json) and [defensive bucket policy](iam/s3-session-bucket-policy.example.json) for your dedicated bucket. See [Phase 3 validation](docs/phase3-validation.md) for checks and remaining limitations.
+
 ## Data and privacy
 
 Presenter history is saved to this browser's localStorage when the presenter uses Save. Audience history is saved locally when leaving/closing the viewer page. Settings and profile also stay in localStorage. Clearing browser storage removes this history; there are no user accounts or cross-device history.
