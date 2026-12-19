@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,10 +10,12 @@ from dotenv import load_dotenv
 # Load .env before importing modules that read environment variables at import time.
 load_dotenv()
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # Locally we run "uvicorn app.main:app" (package import); Vercel loads app/main.py
 # with the app/ directory itself on sys.path (flat import). Support both.
@@ -24,6 +27,10 @@ except ImportError:
     import ai
     from connection import manager
     from processor import AudioPipeline
+
+logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logger = logging.getLogger("vani.summary")
+logger.setLevel(logging.INFO)
 
 app = FastAPI(title="Vani.ai API")
 
@@ -43,15 +50,50 @@ class TranscriptData(BaseModel):
     # Limits protect the Gemini quota from empty or huge requests.
     full_text: str = Field(min_length=1, max_length=60_000)
 
+    @field_validator("full_text")
+    @classmethod
+    def require_transcript(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Transcript must contain non-whitespace text.")
+        return value
+
 
 class QuestionData(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     transcript: str = Field(default="", max_length=60_000)
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path == "/generate_summary":
+        logger.warning("summary_rejected status=422 error_count=%d", len(exc.errors()))
+    # Retain FastAPI's existing {"detail": [...]} validation response.
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.post("/generate_summary")
 async def generate_summary(data: TranscriptData):
-    summary, source = await ai.summarize(data.full_text)
+    started = time.perf_counter()
+    try:
+        summary, source = await ai.summarize(data.full_text)
+    except asyncio.CancelledError:
+        logger.info("summary_cancelled latency_ms=%d", int((time.perf_counter() - started) * 1000))
+        raise
+    except Exception as exc:
+        # Preserve the frontend's existing {"detail": "..."} error convention.
+        # Provider messages can contain credentials or transcript text; never log them.
+        logger.error(
+            "summary_failed status=503 error_type=%s latency_ms=%d",
+            type(exc).__name__, int((time.perf_counter() - started) * 1000),
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="The summary could not be generated. Please try again shortly.",
+        ) from None
+    logger.info(
+        "summary_completed source=%s transcript_chars=%d latency_ms=%d",
+        source, len(data.full_text), int((time.perf_counter() - started) * 1000),
+    )
     return {"summary": summary, "source": source}
 
 

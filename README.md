@@ -102,6 +102,10 @@ Copy `.env.example` to `.env`; never commit the filled-in file. The backend read
 | `SPEECHMATICS_URL` | Empty | Real-time WebSocket endpoint for your Speechmatics region |
 | `GEMINI_API_KEY` | Empty | Summaries and audience Q&A; absent/failed calls use extractive fallback |
 | `GEMINI_MODEL` | Empty | Optional preferred model, such as `gemini-2.5-flash` if available to your key. The existing helper chooses an available Flash model when needed |
+| `SUMMARY_TIMEOUT_S` | `25` | Total summary provider budget in seconds, including discovery and backoff (0.1–120) |
+| `SUMMARY_ATTEMPT_TIMEOUT_S` | `10` | Per-attempt timeout in seconds (0.1–60), bounded by the total budget |
+| `SUMMARY_MAX_ATTEMPTS` | `2` | Total attempts including the original request (1–3) |
+| `SUMMARY_RETRY_BASE_S` | `0.5` | Initial exponential retry delay in seconds (0–5); delay is capped at 5 seconds |
 | `REDIS_URL` | Empty | Optional locally; required to share room messages across processes/instances |
 | `KV_URL` | Empty | Legacy Redis URL alias, used only if `REDIS_URL` is absent |
 | `USE_BEDROCK` | `false` | Reserved for Phase 2; not connected to runtime behavior yet |
@@ -122,7 +126,38 @@ Copy `.env.example` to `.env`; never commit the filled-in file. The backend read
 | `/contact` | POST | `{"name":"...","email":"...","message":"..."}` → `{"ok":true}` |
 | `/docs` | GET | Interactive FastAPI documentation |
 
-Current summary input length is 1–60,000 characters. Phase 1 will address whitespace-only input, retry behavior, logging and error handling while preserving response compatibility.
+Summary input must contain non-whitespace text and be at most 60,000 characters. The Phase 1 behavior below preserves existing response formats.
+
+## Reliable summaries (Phase 1)
+
+Gemini model discovery and generation use the SDK's async client, so waiting for a summary yields to caption WebSocket tasks.
+
+- The default is **up to 2 attempts**, with **10 seconds per attempt** and **25 seconds total** including model discovery and retry delays. Retries wait asynchronously with exponential backoff. Invalid environment settings produce a warning and use the documented defaults.
+- Temporary transport failures, timeouts, rate limits and selected server errors can be retried. Authentication/permission failures are not retried. An unavailable model can trigger one cache refresh, within the same attempt limit and total budget.
+- Empty, whitespace-only, missing/non-string or over-60,000-character transcripts return HTTP **422**, retaining FastAPI's existing `{"detail": [...]}` structure.
+- Success still returns `{"summary": "...", "source": "gemini"}`. Missing keys, failed attempts or exhausted timeouts retain the existing extractive fallback with `"source": "fallback"`. No new success fields were added.
+- If the application itself cannot produce even a fallback, it returns HTTP **503** with a safe `{"detail": "..."}` message. Raw provider errors are not sent to the browser.
+- Logs record completion latency, provider/source, attempt failures and validation rejections. These new summary logs do not include transcript text, API keys or raw provider error messages. Request cancellation is propagated and does not trigger a fallback or another attempt.
+
+**Costs:** a retry can incur another Gemini inference charge. The default permits at most two generation requests per summary, plus model-list requests when discovery/refresh is needed. Disabling SDK retries prevents hidden extra attempts. A request that times out locally may still be processed and billed by the provider. Set `SUMMARY_MAX_ATTEMPTS=1` to disable application retries. No AWS resources, IAM permissions or AWS calls are involved in this phase.
+
+### Run the Phase 1 tests
+
+The tests mock Gemini and exercise HTTP/WebSocket ASGI handlers in process, without calling paid services. They use Python's built-in unittest runner (and can also be collected by pytest later).
+
+Windows PowerShell, after installing the application dependencies:
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
+```
+
+macOS/Linux:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+The suite covers SDK async use, API response compatibility, validation boundaries, retry/backoff limits, model refresh, timeouts, cancellation, safe errors/logging, and audience WebSocket delivery while a summary is pending. Mocked tests do not establish live provider quality or microphone/model inference behavior.
 
 ## Data and privacy
 
