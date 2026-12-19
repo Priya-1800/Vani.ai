@@ -228,7 +228,7 @@ If Redis is configured, room messages pass through it and the contact form retai
 
 **No out-of-pocket AWS spending is authorized.** Keep all AWS flags false. No account budget, lifecycle rule, IAM identity, S3 object or model request is created automatically. AWS credits cover eligible usage only; verify the actual account plan, balance and expiry before considering a live test. Do not upgrade to Paid to run this project.
 
-See [security and free-usage setup](docs/security-and-free-usage.md) for zero-spend email alerts (free without actions/reports), per-IP/global AI limits, Vercel shared-Redis requirements, scoped IAM policies, seven-day retention and credential rotation/OIDC limitations. Gemini/Speechmatics and any existing Redis host have separate quotas and billing; AWS credits do not establish that those services are free.
+See [security validation](docs/security-validation.md) for the 60 Python / 4 frontend results, and [security and free-usage setup](docs/security-and-free-usage.md) for zero-spend email alerts (free without actions/reports), per-IP/global AI limits, Vercel shared-Redis requirements, scoped IAM policies, seven-day retention and credential rotation/OIDC limitations. Gemini/Speechmatics and any existing Redis host have separate quotas and billing; AWS credits do not establish that those services are free.
 
 The AI limits default to summary 5/minute and 30/day per IP, Q&A 20/minute and 100/day per IP, and 200 requests/day combined across all clients when Redis is used. These are request limits, not a dollar cap. Excess requests receive 429 with Retry-After. Captions and existing successful API response shapes are unchanged.
 

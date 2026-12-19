@@ -8,6 +8,7 @@ The presenter chooses **Save to cloud**. The app first saves the current session
 
 - `sessions/{server-generated UUID}/transcript.json`: transcript text, schema version, save time, local-session ID, room, language, host name and optional session start time.
 - `sessions/{same UUID}/summary.json`: summary text and provider source. Before summary generation, text is empty and source is null.
+- `sessions/{same UUID}/complete.json`: written last; the app checks it before serving either download.
 
 Each click creates a new snapshot; generating a later summary does not update a previous cloud snapshot. Nothing uploads automatically on Stop or page close. Browser history retains the latest cloud reference for that local session, not signed URLs or access codes. Its cloud-download action asks for the access code again.
 
@@ -30,7 +31,7 @@ Use your existing AWS setup/admin identity. The application identity will receiv
 2. Enter a globally unique, lowercase, dotless bucket name such as `vani-sessions-your-unique-suffix`, replacing the suffix with your own value. The application deliberately accepts only letters, numbers and hyphens.
 3. Leave **Object Ownership → ACLs disabled / Bucket owner enforced** selected.
 4. Leave **Block all public access** selected, with all four individual settings on. Keep account-level protection on as well.
-5. For a low-cost learning bucket, leave versioning and Object Lock disabled unless you explicitly need them.
+5. For a low-cost learning bucket, leave versioning and Object Lock disabled. This implementation rejects enabled or suspended versioning.
 6. Under default encryption, select **Server-side encryption with Amazon S3 managed keys (SSE-S3)**. Do not select SSE-KMS for this implementation.
 7. Create the bucket. Do not enable static website hosting.
 8. Open the bucket's **Permissions** tab and verify public access is blocked and ownership is Bucket owner enforced. Under **Properties → Default encryption**, verify SSE-S3.
@@ -66,6 +67,8 @@ The policy permits:
 | GetBucketPublicAccessBlock | This bucket; verify all public access blocks |
 | GetBucketOwnershipControls | This bucket; verify disabled ACLs |
 | GetEncryptionConfiguration | This bucket; verify SSE-S3 |
+| GetBucketVersioning | This bucket; require versioning never enabled |
+| GetLifecycleConfiguration | This bucket; require seven-day expiration for sessions/ |
 | PutObject | Only `sessions/*`, requiring the AES256 encryption header |
 | GetObject | Only `sessions/*`; used by HEAD checks and signed downloads |
 
