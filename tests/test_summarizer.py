@@ -25,6 +25,9 @@ def aws_response(*texts, stop_reason="end_turn"):
 
 class ProviderTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        guard = patch.object(main.rate_limit, "enforce", new_callable=AsyncMock)
+        guard.start()
+        self.addCleanup(guard.stop)
         env = patch.dict(os.environ, {
             "USE_BEDROCK": "true", "AWS_REGION": "ap-south-1",
             "AWS_DEFAULT_REGION": "", "BEDROCK_MODEL_ID": "apac.amazon.nova-lite-v1:0",

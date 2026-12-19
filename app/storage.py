@@ -120,7 +120,8 @@ def failure_reason(exc):
         "configure_a_dotless_s3_bucket_name", "storage_region_missing_or_invalid",
         "configure_12_digit_expected_bucket_owner", "bucket_region_does_not_match_storage_region",
         "bucket_must_block_all_public_access", "bucket_must_disable_acls", "bucket_must_use_sse_s3",
-        "storage_access_code_missing_or_too_short",
+        "storage_access_code_missing_or_too_short", "bucket_must_expire_sessions_after_7_days",
+        "bucket_must_have_versioning_disabled",
     }
     if isinstance(exc, StorageConfigurationError) and str(exc) in known:
         return str(exc)
@@ -193,6 +194,18 @@ class S3Storage:
             if not rules or any(rule.get("ApplyServerSideEncryptionByDefault", {}).get("SSEAlgorithm") != "AES256"
                                 for rule in rules):
                 raise StorageConfigurationError("bucket_must_use_sse_s3")
+            if client.get_bucket_versioning(**args).get("Status") in {"Enabled", "Suspended"}:
+                raise StorageConfigurationError("bucket_must_have_versioning_disabled")
+            lifecycle = client.get_bucket_lifecycle_configuration(**args).get("Rules", [])
+            retained = any(
+                rule.get("Status") == "Enabled"
+                and rule.get("Filter", {}).get("Prefix", rule.get("Prefix")) == "sessions/"
+                and set(rule.get("Filter", {"Prefix": "sessions/"})) == {"Prefix"}
+                and rule.get("Expiration", {}).get("Days") == 7
+                for rule in lifecycle
+            )
+            if not retained:
+                raise StorageConfigurationError("bucket_must_expire_sessions_after_7_days")
             self._private_until = time.monotonic() + self.PRIVACY_CACHE_S
 
     def _urls(self, client, session_id):
@@ -227,6 +240,8 @@ class S3Storage:
                              ("local_session_id", "room", "language", "host", "started_at")},
             },
             "summary": {**common, "summary": data["summary"], "source": data["summary_source"]},
+            # Written last: incomplete pairs cannot be served by the application.
+            "complete": {**common, "files": ["transcript.json", "summary.json"]},
         }
         for kind, document in documents.items():
             client.put_object(
@@ -241,7 +256,7 @@ class S3Storage:
     def _downloads(self, session_id):
         client = self._get_client()
         self._ensure_private(client)
-        for kind in ("transcript", "summary"):
+        for kind in ("complete", "transcript", "summary"):
             try:
                 client.head_object(Bucket=self.settings.bucket,
                                    Key=f"sessions/{session_id}/{kind}.json",

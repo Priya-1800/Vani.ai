@@ -3,6 +3,10 @@ import json
 import hmac
 import logging
 import time
+import sys
+
+if sys.version_info < (3, 11):
+    raise RuntimeError("Vani.ai requires Python 3.11 or newer; use the pinned Python 3.12 runtime.")
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,7 +26,7 @@ from pydantic import BaseModel, Field, UUID4, field_validator
 # Locally we run "uvicorn app.main:app" (package import); Vercel loads app/main.py
 # with the app/ directory itself on sys.path (flat import). Support both.
 try:
-    from app import ai, storage
+    from app import ai, storage, rate_limit
     from app.connection import manager
     from app.processor import AudioPipeline
 except ImportError:
@@ -76,7 +80,11 @@ async def validation_error(request: Request, exc: RequestValidationError):
     return await request_validation_exception_handler(request, exc)
 
 
-@app.post("/generate_summary")
+async def ai_request_guard(request: Request):
+    await rate_limit.enforce(request)
+
+
+@app.post("/generate_summary", dependencies=[Depends(ai_request_guard)])
 async def generate_summary(data: TranscriptData):
     started = time.perf_counter()
     try:
@@ -102,7 +110,7 @@ async def generate_summary(data: TranscriptData):
     return {"summary": summary, "source": source}
 
 
-@app.post("/ask")
+@app.post("/ask", dependencies=[Depends(ai_request_guard)])
 async def ask(data: QuestionData):
     if not data.transcript.strip():
         return {"answer": "The talk hasn't produced any captions yet. Ask again once the speaker has started.", "source": "none"}
@@ -122,15 +130,14 @@ class ContactData(BaseModel):
 @app.post("/contact")
 async def contact(data: ContactData):
     entry = json.dumps({**data.model_dump(), "received_at": datetime.now(timezone.utc).isoformat()})
-    print(f"✉️ Contact message from {data.name} <{data.email}>")
     try:
         stored = await manager.save_contact_message(entry)
-    except Exception as e:
-        print(f"❌ Could not store contact message: {e}")
-        raise HTTPException(status_code=503, detail="Message could not be sent right now. Please try again later.")
-    if not stored:
-        # No Redis configured (local development): the log line above is the only record.
-        print(f"✉️ (not stored, no REDIS_URL) {entry}")
+    except Exception as exc:
+        logging.getLogger("vani.contact").warning(
+            "contact_storage_failed error_type=%s", type(exc).__name__
+        )
+        raise HTTPException(status_code=503, detail="Message could not be sent right now. Please try again later.") from None
+    logging.getLogger("vani.contact").info("contact_received stored=%s", stored)
     return {"ok": True}
 
 

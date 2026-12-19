@@ -1,0 +1,20 @@
+{
+  "Rules": [
+    {
+      "ID": "vani-session-retention-7-days",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "sessions/"
+      },
+      "Expiration": {
+        "Days": 7
+      },
+      "NoncurrentVersionExpiration": {
+        "NoncurrentDays": 7
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
+    }
+  ]
+}

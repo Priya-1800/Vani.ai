@@ -19,6 +19,9 @@ def api_error(code, message="private provider response"):
 
 class SummaryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        guard = patch.object(main.rate_limit, "enforce", new_callable=AsyncMock)
+        guard.start()
+        self.addCleanup(guard.stop)
         env = patch.dict(os.environ, {"USE_BEDROCK": "false"})
         env.start()
         self.addCleanup(env.stop)

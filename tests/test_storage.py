@@ -34,6 +34,11 @@ def private_client():
     client.get_bucket_encryption.return_value = {"ServerSideEncryptionConfiguration": {
         "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]
     }}
+    client.get_bucket_versioning.return_value = {}
+    client.get_bucket_lifecycle_configuration.return_value = {"Rules": [{
+        "ID": "vani-session-retention-7-days", "Status": "Enabled",
+        "Filter": {"Prefix": "sessions/"}, "Expiration": {"Days": 7},
+    }]}
     client.head_object.return_value = {"ContentLength": 1}
     client.generate_presigned_url.return_value = "https://example.test/download?fake-signature=true"
     return client
@@ -73,7 +78,8 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         args = {"Bucket": BUCKET, "ExpectedBucketOwner": OWNER}
         fake = private_client()
         for method in ("get_bucket_location", "get_public_access_block",
-                       "get_bucket_ownership_controls", "get_bucket_encryption"):
+                       "get_bucket_ownership_controls", "get_bucket_encryption",
+                       "get_bucket_versioning", "get_bucket_lifecycle_configuration"):
             stub.add_response(method, getattr(fake, method).return_value, args)
         return service, stub
 
@@ -101,6 +107,27 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(options["region_name"], "ap-south-1")
         self.assertEqual(options["config"].signature_version, "s3v4")
         self.assertEqual(options["config"].retries["total_max_attempts"], 1)
+
+
+    async def test_missing_completion_marker_prevents_downloads_for_partial_pair(self):
+        client = private_client()
+        client.head_object.side_effect = ClientError({"Error": {"Code": "404"}}, "HeadObject")
+        service = self.service(client)
+        with patch.object(storage, "service", return_value=service):
+            response = await self.api.get(f"/sessions/{ID}/downloads", headers=self.headers)
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(client.head_object.call_args.kwargs["Key"].endswith("/complete.json"))
+        client.generate_presigned_url.assert_not_called()
+
+    async def test_completion_marker_is_written_only_after_both_documents(self):
+        client = private_client()
+        client.put_object.side_effect = [None, None, RuntimeError("marker failure")]
+        service = self.service(client)
+        with self.assertRaises(RuntimeError):
+            await service.save(storage.SessionPayload(full_text="Notes"))
+        keys = [call.kwargs["Key"].rsplit("/", 1)[-1] for call in client.put_object.call_args_list]
+        self.assertEqual(keys, ["transcript.json", "summary.json", "complete.json"])
+        client.generate_presigned_url.assert_not_called()
 
     async def test_disabled_and_unconfigured_storage_never_initialize_aws(self):
         with patch.object(storage, "service", side_effect=AssertionError("Must stay idle")) as factory:
@@ -144,7 +171,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_encrypted_pair_and_browser_usable_presigned_urls_with_stubber(self):
         service, stub = self.stub_service()
-        for kind in ("transcript", "summary"):
+        for kind in ("transcript", "summary", "complete"):
             stub.add_response("put_object", {"ETag": '"test-etag"', "ServerSideEncryption": "AES256"}, {
                 "Bucket": BUCKET, "Key": f"sessions/{ID}/{kind}.json", "Body": ANY,
                 "ContentType": "application/json", "CacheControl": "private, no-store", "ServerSideEncryption": "AES256",
@@ -186,7 +213,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_links_can_be_refreshed_only_for_a_complete_session(self):
         service, stub = self.stub_service()
-        for kind in ("transcript", "summary"):
+        for kind in ("complete", "transcript", "summary"):
             stub.add_response("head_object", {"ContentLength": 50}, {
                 "Bucket": BUCKET, "Key": f"sessions/{ID}/{kind}.json", "ExpectedBucketOwner": OWNER,
             })
@@ -198,6 +225,8 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unsafe_bucket_configuration_stops_before_upload_or_signing(self):
         changes = [
+            ("get_bucket_versioning", {"Status": "Enabled"}),
+            ("get_bucket_lifecycle_configuration", {"Rules": []}),
             ("get_bucket_location", {"LocationConstraint": "us-west-2"}),
             ("get_public_access_block", {"PublicAccessBlockConfiguration": {"BlockPublicAcls": True}}),
             ("get_bucket_ownership_controls", {"OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}),
@@ -226,7 +255,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         client.get_public_access_block.return_value = {"PublicAccessBlockConfiguration": {}}
         with self.assertRaises(storage.StorageConfigurationError):
             await service.save(payload)
-        self.assertEqual(client.put_object.call_count, 4)
+        self.assertEqual(client.put_object.call_count, 6)
 
     async def test_partial_write_failure_returns_no_download_links_or_raw_error(self):
         client = private_client()

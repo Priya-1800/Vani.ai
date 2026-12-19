@@ -35,13 +35,21 @@
     <p>If a viewer turns on translation, each finished sentence is sent from the viewer's browser to Google Translate.</p>
 
     <h3>AI summary and Vani Bot</h3>
-    <p>When the host presses Generate Summary, or a viewer asks Vani Bot a question, the transcript so far (and the question) is sent to Google Gemini to produce the answer.</p>
+    <p>When the host presses Generate Summary, or a viewer asks Vani Bot a question, the transcript so far (and the question) may be sent to Google Gemini. If the host explicitly enables Amazon Bedrock, summaries try Bedrock first and may then fall back to Gemini. Some model profiles process text outside India. If cloud AI is unavailable, a simple text-only fallback is used.</p>
 
     <h3>Saved transcripts, settings and profile</h3>
-    <p>Save, History, Settings and Profile are stored only in your own browser (localStorage). There are no accounts. Clearing your browser data removes them, and they are not visible to anyone else.</p>
+    <p>Local Save, History, Settings and Profile stay in your browser (localStorage). Clearing browser data removes those local copies. There are no user accounts. A separate optional cloud-save feature is described below.</p>
+
+    <h3>Optional cloud session snapshots and retention</h3>
+    <p>Only when cloud storage has been enabled and the presenter chooses Save to cloud, transcript text, summary and session details are uploaded to private Amazon S3 storage in the configured region. This does not upload the original audio. Obtain participants' consent before saving their words.</p>
+    <p>The app requires a lifecycle rule that makes session files eligible for deletion after seven days. S3 performs deletion asynchronously, so seven days is not a guaranteed deletion deadline. Earlier deletion must be requested from the project owner through the contact form. Deleting local history does not delete cloud copies, and downloaded copies are outside the app's control.</p>
+    <p>A shared trusted-host access code protects cloud saves and new download links; it does not isolate individual users. Anyone with a download link can use it until it expires. Links normally last up to five minutes. Expiring a link does not delete a file. Incomplete saves remain private and are covered by the same lifecycle rule.</p>
+
+    <h3>AI usage counters</h3>
+    <p>To limit automated AI requests, the server keeps temporary counters derived from a hash of the client IP address. On a shared deployment these are stored in Redis and expire within approximately one day. They do not contain transcript text; an IP hash is a pseudonymous identifier, not guaranteed anonymity.</p>
 
     <h3>Contact form</h3>
-    <p>Messages sent through the contact form (name, email and message) are stored so the team can reply. Only the latest 500 messages are kept.</p>
+    <p>When Redis is configured, contact-form names, email addresses and messages are stored there so the team can reply; only the latest 500 messages are retained. Without Redis, messages are not retained. Contact logs record delivery status without names, email addresses or message contents.</p>
 
     <h3>Offline (edge) mode</h3>
     <p>The offline fallback downloads a Whisper speech model to your browser and transcribes on your own device. In that mode, audio does not leave your device.</p>
