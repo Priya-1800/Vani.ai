@@ -45,7 +45,18 @@ jobs:
           node-version: "24"
       - name: Install application dependencies
         run: python -m pip install -r requirements.txt
+      - name: Check Vercel flat-module imports with AWS disabled
+        run: |
+          python - <<'PY'
+          import pathlib, sys
+          root = pathlib.Path.cwd()
+          sys.path = [str(root / "app")] + [p for p in sys.path if p and pathlib.Path(p).resolve() != root]
+          import main
+          assert main.rate_limit and not main.transcription.configured()
+          assert "boto3" not in sys.modules
+          print("Flat imports work without initializing AWS.")
+          PY
       - name: Run mocked Python regressions
         run: python -X utf8 -m unittest discover -s tests -v
       - name: Run cloud UI component tests
-        run: node --test tests/test_cloud_ui.cjs
+        run: node --test tests/test_cloud_ui.cjs tests/test_audio_upload.cjs

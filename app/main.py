@@ -26,12 +26,14 @@ from pydantic import BaseModel, Field, UUID4, field_validator
 # Locally we run "uvicorn app.main:app" (package import); Vercel loads app/main.py
 # with the app/ directory itself on sys.path (flat import). Support both.
 try:
-    from app import ai, storage, rate_limit
+    from app import ai, storage, rate_limit, transcription
     from app.connection import manager
     from app.processor import AudioPipeline
 except ImportError:
     import ai
     import storage
+    import rate_limit
+    import transcription
     from connection import manager
     from processor import AudioPipeline
 
@@ -74,7 +76,7 @@ class QuestionData(BaseModel):
 async def validation_error(request: Request, exc: RequestValidationError):
     if request.url.path == "/generate_summary":
         logger.warning("summary_rejected status=422 error_count=%d", len(exc.errors()))
-    if request.url.path.startswith("/sessions"):
+    if request.url.path.startswith(("/sessions", "/transcribe")):
         logging.getLogger("vani.storage").warning("session_storage_rejected status=422 error_count=%d", len(exc.errors()))
     # Retain FastAPI's existing {"detail": [...]} validation response.
     return await request_validation_exception_handler(request, exc)
@@ -200,6 +202,79 @@ async def session_downloads(session_id: UUID4):
     return await storage_operation(lambda: storage.service().downloads(str(session_id)))
 
 
+
+# Audio file bytes go directly to S3; these handlers accept metadata/tickets only.
+def transcription_authorized(credentials: HTTPAuthorizationCredentials | None = Depends(storage_bearer)):
+    if not transcription.enabled():
+        raise HTTPException(503, "Audio uploads are disabled. AWS account eligibility must be verified before enabling.")
+    try:
+        expected = storage.access_code()
+        transcription.BatchSettings.from_env()
+    except storage.StorageConfigurationError:
+        raise HTTPException(503, "Audio transcription is not configured.") from None
+    if credentials is None or not hmac.compare_digest(
+        credentials.credentials.encode("utf-8"), expected.encode("utf-8")
+    ):
+        raise HTTPException(401, "A valid cloud access code is required.",
+                            headers={"WWW-Authenticate": "Bearer"})
+
+
+@app.get("/transcribe/config")
+async def transcription_config():
+    if not transcription.configured():
+        return JSONResponse({"enabled": False}, headers={"Cache-Control": "no-store"})
+    settings = transcription.BatchSettings.from_env()
+    return JSONResponse({
+        "enabled": True, "max_bytes": settings.max_bytes,
+        "formats": list(transcription.MIME_TYPES), "languages": transcription.LANGUAGES,
+        "poll_interval_s": 5, "job_timeout_s": settings.job_timeout_s,
+        "region": settings.s3.region,
+    }, headers={"Cache-Control": "no-store"})
+
+
+async def transcription_operation(action, status_code=200):
+    started = time.perf_counter()
+    try:
+        result = await action()
+    except asyncio.CancelledError:
+        raise
+    except transcription.BatchInputError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except transcription.JobNotFoundError:
+        raise HTTPException(404, "This transcription job was not found.") from None
+    except transcription.ResultExpiredError as exc:
+        raise HTTPException(410, str(exc)) from None
+    except TimeoutError:
+        raise HTTPException(504, "The request timed out. A job may have started; retry with the same upload ticket or check its job ID.") from None
+    except Exception as exc:
+        logging.getLogger("vani.transcription").warning(
+            "batch_request_failed error_type=%s latency_ms=%d",
+            type(exc).__name__, int((time.perf_counter() - started) * 1000),
+        )
+        raise HTTPException(503, "Audio transcription is unavailable. Check the upload, AWS configuration and permissions; retry status before starting another job.") from None
+    logging.getLogger("vani.transcription").info(
+        "batch_request_completed status=%s latency_ms=%d",
+        result.get("status", "UPLOAD_READY"), int((time.perf_counter() - started) * 1000),
+    )
+    return JSONResponse(result, status_code=status_code,
+                        headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+@app.post("/transcribe/upload", dependencies=[Depends(transcription_authorized), Depends(ai_request_guard)])
+async def transcription_upload(data: transcription.UploadSpec):
+    return await transcription_operation(lambda: transcription.service().upload(data))
+
+
+@app.post("/transcribe/start", dependencies=[Depends(transcription_authorized), Depends(ai_request_guard)])
+async def transcription_start(data: transcription.StartSpec):
+    return await transcription_operation(lambda: transcription.service().start(data.upload_ticket), 202)
+
+
+@app.get("/transcribe/{job_id}", dependencies=[Depends(transcription_authorized), Depends(ai_request_guard)])
+async def transcription_status(job_id: UUID4):
+    return await transcription_operation(lambda: transcription.service().status(str(job_id)))
+
+
 # Mount frontend files (for your CSS, JS, and Images)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -218,6 +293,11 @@ async def serve_presenter():
 @app.get("/audience.html")
 async def serve_audience():
     return FileResponse(STATIC_DIR / "audience.html")
+
+@app.get("/upload.html")
+async def serve_upload():
+    return FileResponse(STATIC_DIR / "upload.html")
+
 
 @app.get("/legal.html")
 async def serve_legal():

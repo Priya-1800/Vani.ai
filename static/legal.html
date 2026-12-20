@@ -26,7 +26,7 @@
     <h2 id="privacy">Privacy Policy</h2>
 
     <h3>Live audio (host)</h3>
-    <p>When the host presses Start, microphone audio is streamed from the host's browser to the Vani.ai server and on to <a href="https://www.speechmatics.com/" target="_blank" rel="noopener">Speechmatics</a> for speech-to-text. Vani.ai does not record or store the audio.</p>
+    <p>When the host presses Start, microphone audio is streamed from the host's browser to the Vani.ai server and on to <a href="https://www.speechmatics.com/" target="_blank" rel="noopener">Speechmatics</a> for speech-to-text. The live-caption route does not record or store that audio. Optional file uploads are separate and described below.</p>
 
     <h3>Captions</h3>
     <p>The text produced from the audio is sent to the host and to everyone who joined the same invite code. To reach viewers on different servers, captions pass through a Redis message channel (Upstash). They are delivered and not stored there.</p>
@@ -45,8 +45,13 @@
     <p>The app requires a lifecycle rule that makes session files eligible for deletion after seven days. S3 performs deletion asynchronously, so seven days is not a guaranteed deletion deadline. Earlier deletion must be requested from the project owner through the contact form. Deleting local history does not delete cloud copies, and downloaded copies are outside the app's control.</p>
     <p>A shared trusted-host access code protects cloud saves and new download links; it does not isolate individual users. Anyone with a download link can use it until it expires. Links normally last up to five minutes. Expiring a link does not delete a file. Incomplete saves remain private and are covered by the same lifecycle rule.</p>
 
+    <h3>Optional audio-file uploads</h3>
+    <p>If explicitly enabled, choosing Upload audio sends your selected file directly from your browser to private Amazon S3 storage in the configured region, then Amazon Transcribe processes it. FastAPI receives upload metadata and returns text results; the file is not uploaded through FastAPI. Transcribe assigns speaker numbers to voice turns, not real identities. Auto-detection selects the dominant language, not every language in a mixed-language recording.</p>
+    <p>Upload permissions normally last five minutes. Uploaded audio and protected processing copies become eligible for deletion after three days; transcript results after seven days. S3 deletion is asynchronous. The app verifies these lifecycle rules before cloud operations. Contact the owner for earlier deletion. Transcribe job records can remain in AWS independently of these S3 rules; AWS service data-use/retention policies also apply.</p>
+    <p>Stopping the page or a local timeout does not cancel a submitted AWS job or its usage charges. Anyone with the shared trusted-host code and a job ID is authorized to retrieve that job. This page does not save access codes, signed uploads or transcripts to browser storage. Files you download remain on your device until you remove them.</p>
+
     <h3>AI usage counters</h3>
-    <p>To limit automated AI requests, the server keeps temporary counters derived from a hash of the client IP address. On a shared deployment these are stored in Redis and expire within approximately one day. They do not contain transcript text; an IP hash is a pseudonymous identifier, not guaranteed anonymity.</p>
+    <p>To limit automated AI and upload requests, the server keeps temporary counters derived from a hash of the client IP address. On a shared deployment these are stored in Redis and expire within approximately one day. They do not contain transcript text; an IP hash is a pseudonymous identifier, not guaranteed anonymity.</p>
 
     <h3>Contact form</h3>
     <p>When Redis is configured, contact-form names, email addresses and messages are stored there so the team can reply; only the latest 500 messages are retained. Without Redis, messages are not retained. Contact logs record delivery status without names, email addresses or message contents.</p>

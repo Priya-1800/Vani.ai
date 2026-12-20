@@ -61,6 +61,10 @@ class Settings:
     ask_minute: int = 20
     ask_day: int = 100
     global_day: int = 200
+    upload_hour: int = 5
+    start_hour: int = 3
+    transcription_day: int = 10
+    poll_minute: int = 60
 
     @classmethod
     def from_env(cls):
@@ -68,6 +72,8 @@ class Settings:
             ("SUMMARY_RATE_PER_MINUTE", 5), ("SUMMARY_RATE_PER_DAY", 30),
             ("ASK_RATE_PER_MINUTE", 20), ("ASK_RATE_PER_DAY", 100),
             ("AI_GLOBAL_RATE_PER_DAY", 200),
+            ("TRANSCRIBE_UPLOADS_PER_HOUR", 5), ("TRANSCRIBE_STARTS_PER_HOUR", 3),
+            ("TRANSCRIBE_STARTS_PER_DAY", 10), ("TRANSCRIBE_POLLS_PER_MINUTE", 60),
         )))
 
 
@@ -95,6 +101,20 @@ class Limiter:
         # Pseudonymous, short-lived counters. No IP or transcript is logged.
         digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
         prefix = "{" + self._namespace + "}:"
+        if route.startswith("/transcribe/"):
+            if route == "/transcribe/upload":
+                kind, maximum, window = "upload", self.settings.upload_hour, 3600
+            elif route == "/transcribe/start":
+                kind, maximum, window = "start", self.settings.start_hour, 3600
+            else:
+                kind, maximum, window = "poll", self.settings.poll_minute, 60
+            buckets = [(prefix + kind + ":" + digest + ":" + str(now // window),
+                        maximum, window + 1 - now % window)]
+            if kind != "poll":
+                cap = self.settings.transcription_day * (2 if kind == "upload" else 1)
+                buckets.append((prefix + "batch-" + kind + ":day:" + str(now // 86400),
+                                cap, 86401 - now % 86400))
+            return buckets
         route_id = "summary" if route == "/generate_summary" else "ask"
         return [
             (prefix + route_id + ":" + digest + ":60:" + str(now // 60), minute, 61 - now % 60),
@@ -166,7 +186,8 @@ async def enforce(request: Request):
         raise
     except Exception as exc:
         logger.warning("ai_rate_limit_unavailable error_type=%s", type(exc).__name__)
+        message = ("Transcription requests" if request.url.path.startswith("/transcribe/") else "AI requests")
         raise HTTPException(
-            503, "AI requests are temporarily unavailable. Please try again shortly.",
+            503, message + " are temporarily unavailable. Please try again shortly.",
             headers={"Cache-Control": "no-store"},
         ) from None
