@@ -265,6 +265,25 @@ class BatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "TIMED_OUT")
         self.assertIn("not cancelled", result["message"])
 
+    async def test_result_response_is_bounded_for_the_host(self):
+        service = self.service()
+        service.provider.status.side_effect = None
+        service.provider.status.return_value = job("COMPLETED")
+        service.provider.result.side_effect = None
+        service.provider.result.return_value = {
+            "text": "x" * (batch.MAX_RESPONSE_BYTES + 1), "segments": [], "srt": "", "language": None
+        }
+        with self.assertRaises(batch.BatchInputError):
+            await service.status(ID)
+
+    async def test_upload_signing_key_is_server_only_and_must_differ_from_presenter_code(self):
+        for value in ("", CODE):
+            with patch.dict(os.environ, {"TRANSCRIBE_UPLOAD_SIGNING_KEY": value}):
+                self.assertFalse(batch.configured())
+        script = (await self.api.get("/static/js/audio_upload.js")).text
+        self.assertNotIn(SIGNING, script)
+        self.assertNotIn("TRANSCRIBE_UPLOAD_SIGNING_KEY", script)
+
     async def test_job_from_another_bucket_is_never_read(self):
         service = self.service()
         service.provider.status.side_effect = None

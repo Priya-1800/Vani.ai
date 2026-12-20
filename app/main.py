@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field, UUID4, field_validator
 # with the app/ directory itself on sys.path (flat import). Support both.
 try:
     from app import ai, storage, rate_limit, transcription
+    from app.transcript_parser import TranscriptParseError
     from app.connection import manager
     from app.processor import AudioPipeline
 except ImportError:
@@ -34,12 +35,14 @@ except ImportError:
     import storage
     import rate_limit
     import transcription
+    from transcript_parser import TranscriptParseError
     from connection import manager
     from processor import AudioPipeline
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("vani.summary")
 logger.setLevel(logging.INFO)
+logging.getLogger("vani.transcription").setLevel(logging.INFO)
 
 app = FastAPI(title="Vani.ai API")
 
@@ -239,12 +242,16 @@ async def transcription_operation(action, status_code=200):
     except asyncio.CancelledError:
         raise
     except transcription.BatchInputError as exc:
+        logging.getLogger("vani.transcription").warning("batch_request_rejected status=400")
         raise HTTPException(400, str(exc)) from None
+    except TranscriptParseError:
+        raise HTTPException(502, "The result has no usable speaker labels or timestamps. Check the job output before retrying transcription.") from None
     except transcription.JobNotFoundError:
         raise HTTPException(404, "This transcription job was not found.") from None
     except transcription.ResultExpiredError as exc:
         raise HTTPException(410, str(exc)) from None
     except TimeoutError:
+        logging.getLogger("vani.transcription").warning("batch_request_timeout outcome=unknown")
         raise HTTPException(504, "The request timed out. A job may have started; retry with the same upload ticket or check its job ID.") from None
     except Exception as exc:
         logging.getLogger("vani.transcription").warning(
@@ -253,7 +260,7 @@ async def transcription_operation(action, status_code=200):
         )
         raise HTTPException(503, "Audio transcription is unavailable. Check the upload, AWS configuration and permissions; retry status before starting another job.") from None
     logging.getLogger("vani.transcription").info(
-        "batch_request_completed status=%s latency_ms=%d",
+        "batch_request_completed provider=amazon_transcribe status=%s latency_ms=%d",
         result.get("status", "UPLOAD_READY"), int((time.perf_counter() - started) * 1000),
     )
     return JSONResponse(result, status_code=status_code,

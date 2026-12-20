@@ -31,6 +31,7 @@ LANGUAGES = {
 }
 MIME_TYPES = {"mp3": "audio/mpeg", "wav": "audio/wav", "m4a": "audio/mp4", "flac": "audio/flac"}
 MAX_RESULT_BYTES = 10 * 1024 * 1024
+MAX_RESPONSE_BYTES = 3 * 1024 * 1024
 
 
 class BatchInputError(ValueError):
@@ -294,6 +295,8 @@ class BatchService(storage.S3Storage):
         elif status == "COMPLETED":
             transcript = self.provider.result(lambda: self._load_result(job_id))
             transcript["language"] = transcript.get("language") or job.language
+            if len(json.dumps(transcript, ensure_ascii=False).encode("utf-8")) > MAX_RESPONSE_BYTES:
+                raise BatchInputError("The transcript is too large for this page. Ask the owner to retrieve the private result JSON.")
             result["result"] = transcript
             if not transcript["segments"]:
                 result["message"] = "No speech was detected in this file."

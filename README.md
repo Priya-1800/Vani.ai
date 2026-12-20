@@ -46,6 +46,10 @@ Audience translation currently sends caption text from the browser to a Google T
 | `app/ai.py` | Async Gemini calls, model selection and text-only fallback |
 | `app/summarizer.py` | Summary provider interface, Bedrock Converse and provider fallback |
 | `app/storage.py` | Private S3 session snapshots and short-lived download links |
+| `app/transcription.py` | Signed direct uploads, protected input copies and batch orchestration |
+| `app/transcription_provider.py` | Batch provider contract and Amazon Transcribe adapter |
+| `app/transcript_parser.py` | Speaker/timestamp normalization and TXT/SRT data |
+| `static/upload.html` | Audio selection, status polling and local downloads |
 | `app/processor.py` | Speechmatics audio pipeline and caption/speaker parsing |
 | `app/connection.py` | Room connections, reactions and optional Redis pub/sub |
 | `app/database.py` | Empty placeholder; no database setup is required |
@@ -130,7 +134,19 @@ Copy `.env.example` to `.env`; never commit the filled-in file. The backend read
 | `S3_PRESIGNED_URL_TTL_S` | `300` | Requested download lifetime (60–900 seconds) |
 | `S3_TIMEOUT_S` | `10` | Server wait for a cloud operation (1–30 seconds) |
 | `S3_MAX_TRANSCRIPT_CHARS` | `500000` | Cloud transcript limit (1,000–2,000,000 characters); summary API retains its 60,000-character limit |
-| `USE_TRANSCRIBE` | `false` | Reserved for Phase 4; not connected to runtime behavior yet |
+| `USE_TRANSCRIBE` | `false` | Optional direct-S3 audio upload and batch speaker transcription |
+| `TRANSCRIBE_REGION` | `ap-south-1` | Must match the S3 bucket region |
+| `TRANSCRIBE_DATA_ACCESS_ROLE_ARN` | `Empty` | Dedicated service data role in the same account |
+| `TRANSCRIBE_JOB_PREFIX` | `vani-preview` | Stable deployment job prefix; align IAM reads |
+| `TRANSCRIBE_UPLOAD_SIGNING_KEY` | `Empty` | Distinct server-only secret, at least 32 bytes; never share |
+| `TRANSCRIBE_MAX_FILE_MB` | `25` | File size limit, 1–100 MB |
+| `TRANSCRIBE_UPLOAD_TTL_S` | `300` | Signed upload lifetime, 60–900 seconds |
+| `TRANSCRIBE_REQUEST_TIMEOUT_S` | `15` | AWS worker wait, 1–30 seconds |
+| `TRANSCRIBE_JOB_TIMEOUT_S` | `1800` | Waiting deadline, 60–7200 seconds; does not cancel AWS |
+| `TRANSCRIBE_UPLOADS_PER_HOUR` | `5` | Signed-upload requests per IP/hour |
+| `TRANSCRIBE_STARTS_PER_HOUR` | `3` | Start requests per IP/hour |
+| `TRANSCRIBE_STARTS_PER_DAY` | `10` | Global start requests/day; upload cap is twice this |
+| `TRANSCRIBE_POLLS_PER_MINUTE` | `60` | Status requests per IP/minute |
 
 `.gitignore` ignores `.env` and `.env*` while explicitly allowing `.env.example`. The AI routes remain public, with per-IP minute/day limits and a shared combined daily allowance. Vercel requires shared Redis counters and fails closed if they are unavailable; local single-process development can use bounded in-memory counters. See the security guide before exposing paid providers. The old `APP_API_KEY` template entry was removed because it did not protect those endpoints.
 
@@ -138,12 +154,16 @@ Copy `.env.example` to `.env`; never commit the filled-in file. The backend read
 
 | Route | Transport | Existing request / response |
 | --- | --- | --- |
-| `/`, `/index.html`, `/presenter.html`, `/audience.html`, `/edge_test.html`, `/legal.html` | GET | HTML pages |
+| `/`, `/index.html`, `/presenter.html`, `/audience.html`, `/edge_test.html`, `/legal.html`, `/upload.html` | GET | HTML pages |
 | `/ws/audio` | WebSocket | First send `{"source":"en","target":"hi","glossary":[],"room":"default"}`, then binary PCM |
 | `/ws/audience/{room}` | WebSocket | Captions for a room; viewers may send reactions |
 | `/generate_summary` | POST | `{"full_text":"..."}` → `{"summary":"...","source":"gemini"}` or source `"bedrock"` / `"fallback"` |
 | `/ask` | POST | `{"question":"...","transcript":"..."}` → `{"answer":"...","source":"..."}` |
 | `/contact` | POST | `{"name":"...","email":"...","message":"..."}` → `{"ok":true}` |
+| `/transcribe/config` | GET | Disabled flag or non-secret upload capabilities; no AWS client |
+| `/transcribe/upload` | POST | Authenticated metadata → signed S3 form, upload ticket and job ID |
+| `/transcribe/start` | POST | Authenticated upload ticket → 202 with job ID/status |
+| `/transcribe/{job_id}` | GET | Authenticated status; normalized transcript/SRT on completion |
 | `/docs` | GET | Interactive FastAPI documentation |
 
 Summary input must contain non-whitespace text and be at most 60,000 characters. The Phase 1 behavior below preserves existing response formats.
@@ -214,15 +234,40 @@ No bucket or policy is created automatically. Leave storage disabled until the p
 
 Follow [the Mumbai S3 setup guide](docs/aws-s3-session-setup.md) for exact console steps, the access code, environment settings, cost planning and cleanup. Customize the [runtime IAM policy](iam/s3-session-storage.example.json) and [defensive bucket policy](iam/s3-session-bucket-policy.example.json) for your dedicated bucket. See [Phase 3 validation](docs/phase3-validation.md) for checks and remaining limitations.
 
+## Optional audio-file transcription (Phase 4)
+
+Open **Upload audio** from the home page or presenter sidebar. When explicitly configured/enabled, upload MP3/WAV/M4A/FLAC (25 MB default), choose one of 14 listed languages or auto-detection of the dominant language, and choose 2–10 expected maximum speakers. Live-caption language support is unchanged.
+
+The browser sends file bytes directly to a private regional S3 endpoint using a size-bound, encrypted presigned POST. FastAPI handles metadata, opaque signed tickets and text results. The trusted-host access code goes only to FastAPI; a separate server-only signing key protects upload tickets. No code or ticket is saved in browser storage.
+
+A unique, ETag-checked S3 copy protects a job's input from upload reuse. Amazon Transcribe runs asynchronously through a provider interface with speaker labels enabled. The page polls status and exports TXT, millisecond SRT and normalized JSON using local browser downloads. Retrying the same ID reuses a job; a new upload is a new job and can incur another charge.
+
+```mermaid
+flowchart TD
+    U["Upload page"] -->|"Metadata and status"| A["FastAPI"]
+    U -->|"Direct signed file POST"| I["Private S3 audio"]
+    A -->|"Start with protected input"| T["Amazon Transcribe"]
+    I --> T
+    T --> O["Private S3 result JSON"]
+    O --> A
+    A -->|"Speaker transcript + downloads"| U
+```
+
+All private routes require the shared host code and Redis-backed limits on Vercel. This remains group access, not per-user accounts. Uploaded audio and processing copies expire after 3 days; results after 7 days, using required prefix lifecycle rules. S3 deletion is asynchronous. Stopping the page or timing out does not cancel or stop billing for an AWS job. The app does not enforce an audio-duration or dollar limit.
+
+**No paid AWS usage has been authorized or performed. USE_TRANSCRIBE remains false.** The page displays a disabled notice until account eligibility and private AWS setup are verified. USE_S3 can remain false because batch transcription has its own feature flag.
+
+Follow [the Mumbai Transcribe setup guide](docs/aws-transcribe-setup.md) for exact console instructions, CORS, IAM/runtime/service-role policies, all environment variables, cost considerations and cleanup. [Phase 4 validation](docs/phase4-validation.md) records tests and limits. A future Speechmatics batch adapter can use the provider contract; it is not implemented here.
+
 ## Data and privacy
 
 Presenter history is saved to this browser's localStorage when the presenter uses Save. Audience history is saved locally when leaving/closing the viewer page. Settings and profile also stay in localStorage. Clearing browser storage removes this history; there are no user accounts or cross-device history.
 
-Cloud audio is sent to Speechmatics; summaries send transcript text to the configured provider(s), and Q&A sends it to Gemini; audience translation sends caption text to the translation service. Once loaded, the edge Whisper model processes audio on the device, but initial model/library downloads require network access. Local mode does not broadcast captions to disconnected audience devices.
+Live-caption audio is sent to Speechmatics; summaries send transcript text to the configured provider(s), and Q&A sends it to Gemini; audience translation sends caption text to the translation service. Once loaded, the edge Whisper model processes audio on the device, but initial model/library downloads require network access. Local mode does not broadcast captions to disconnected audience devices.
 
 If Redis is configured, room messages pass through it and the contact form retains up to 500 messages in `vani:contact`. Without Redis, contact messages are not retained. Contact logs contain status/error types only, without names, emails or message text. AI IP-derived rate counters expire within about one day. Existing code can log room/glossary information and provider errors. Avoid confidential recordings or messages without participants' consent.
 
-**Optional S3 session snapshots are implemented in Phase 3.** Audio-file uploads and Amazon Transcribe remain deferred to Phase 4.
+**Optional S3 snapshots and gated audio-file transcription are implemented.** Live audio is not recorded by the live-caption route; explicitly uploaded files use Transcribe and the separate retention rules above. Neither AWS feature is enabled by default.
 
 ## Security fixes and free-only operation
 
@@ -245,7 +290,7 @@ For the existing deployment:
 
 **Potential charges today:** Speechmatics audio processing, Gemini requests, Redis operations/storage, and hosting usage, depending on your accounts and allowances. Whisper has no inference API bill, but uses device CPU/memory and downloads model files.
 
-**Phase 0 AWS resources and IAM permissions: none.** It makes no AWS calls and needs no AWS console setup or IAM policy. Optional Bedrock summaries are implemented in Phase 2; its setup guide includes console instructions, a scoped policy, costs and cleanup. Private S3 snapshots are implemented in Phase 3; Transcribe remains deferred.
+**Phase 0 AWS resources and IAM permissions: none.** It makes no AWS calls and needs no AWS console setup or IAM policy. Optional Bedrock summaries are implemented in Phase 2; its setup guide includes console instructions, a scoped policy, costs and cleanup. Private S3 snapshots are implemented in Phase 3; direct audio upload/Transcribe is implemented behind its disabled flag in Phase 4.
 
 ## Phased AWS integration
 

@@ -1,0 +1,68 @@
+{
+  "Rules": [
+    {
+      "ID": "vani-sessions-retention",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "sessions/"
+      },
+      "Expiration": {
+        "Days": 7
+      },
+      "NoncurrentVersionExpiration": {
+        "NoncurrentDays": 7
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
+    },
+    {
+      "ID": "vani-uploads-retention",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "uploads/"
+      },
+      "Expiration": {
+        "Days": 3
+      },
+      "NoncurrentVersionExpiration": {
+        "NoncurrentDays": 3
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
+    },
+    {
+      "ID": "vani-audio-retention",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "audio/"
+      },
+      "Expiration": {
+        "Days": 3
+      },
+      "NoncurrentVersionExpiration": {
+        "NoncurrentDays": 3
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
+    },
+    {
+      "ID": "vani-transcriptions-retention",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "transcriptions/"
+      },
+      "Expiration": {
+        "Days": 7
+      },
+      "NoncurrentVersionExpiration": {
+        "NoncurrentDays": 7
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
+    }
+  ]
+}
