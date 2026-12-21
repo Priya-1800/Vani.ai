@@ -25,6 +25,7 @@ let reconnectTimer = null;
 // the on-screen span also holds error notes that shouldn't be exported.
 let transcriptText = '';
 let summaryText = '';
+let summarySource = null;
 let currentSession = null;   // { id, startedAt, room, language } for this page's transcript
 let savedSnapshot = '';      // transcript + summary at the last save, to detect unsaved changes
 let reactionCounts = {};
@@ -425,6 +426,7 @@ function buildSession() {
         host: profile.name || '',
         text: transcriptText.trim(),
         summary: summaryText,
+        summarySource,
     };
 }
 
@@ -445,6 +447,17 @@ function saveTranscript() {
     Vani.toast("Saved. Find it under Saved in the sidebar.", 'success');
     return true;
 }
+
+window.saveCloudSession = function () {
+    if (!saveTranscript()) return;
+    const session = buildSession();
+    VaniCloud.save(session, cloud => {
+        if (currentSession && currentSession.id === session.id) currentSession = { ...currentSession, cloud };
+        const saved = VaniStore.getSession(session.id);
+        if (saved) VaniStore.saveSession({ ...saved, cloud });
+    });
+};
+VaniCloud.init(document.getElementById('cloudSaveBtn'));
 
 function newTranscription() {
     const startFresh = () => {
@@ -634,7 +647,7 @@ window.generateAiSummary = async function() {
 
     // Update UI to show loading state
     summaryContainer.style.display = 'block';
-    summaryContent.innerHTML = '<span style="color: #94a3b8;"><i class="fas fa-spinner fa-spin"></i> Gemini is analyzing the meeting transcript...</span>';
+    summaryContent.innerHTML = '<span style="color: #94a3b8;"><i class="fas fa-spinner fa-spin"></i> Generating your meeting summary...</span>';
     summarizeBtn.disabled = true;
     summarizeBtn.style.opacity = '0.5';
 
@@ -653,8 +666,9 @@ window.generateAiSummary = async function() {
         if (response.ok) {
             // Print the Gemini result into the box
             summaryText = data.summary;
+            summarySource = data.source || null;
             summaryContent.innerText = data.source === 'fallback'
-                ? "⚠️ Gemini is unavailable right now, so this is a basic summary made from the transcript.\n\n" + data.summary
+                ? "⚠️ AI summarization is unavailable right now, so this is a basic summary made from the transcript.\n\n" + data.summary
                 : data.summary;
         } else {
             const detail = Array.isArray(data.detail) ? data.detail.map(d => d.msg).join('; ') : data.detail;

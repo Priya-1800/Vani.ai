@@ -1,0 +1,93 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadPrivateBucketControls",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetBucketLocation",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketOwnershipControls",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketVersioning",
+        "s3:GetLifecycleConfiguration"
+      ],
+      "Resource": "arn:aws:s3:::vani-sessions-your-unique-suffix"
+    },
+    {
+      "Sid": "ReadUploadedAudioForValidationAndCopy",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::vani-sessions-your-unique-suffix/uploads/*"
+    },
+    {
+      "Sid": "CreateEncryptedUploadsAndProcessingCopies",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::vani-sessions-your-unique-suffix/uploads/*",
+        "arn:aws:s3:::vani-sessions-your-unique-suffix/audio/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:x-amz-server-side-encryption": "AES256"
+        }
+      }
+    },
+    {
+      "Sid": "ReadAndWriteOnlyBatchResults",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": "arn:aws:s3:::vani-sessions-your-unique-suffix/transcriptions/*/result.json"
+    },
+    {
+      "Sid": "StartTaggedJobsOnlyToThisOutput",
+      "Effect": "Allow",
+      "Action": [
+        "transcribe:StartTranscriptionJob",
+        "transcribe:TagResource"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "ap-south-1",
+          "aws:RequestTag/vani-project": "Vani.ai",
+          "transcribe:OutputBucketName": "vani-sessions-your-unique-suffix"
+        },
+        "StringLike": {
+          "transcribe:OutputKey": "transcriptions/*/result.json"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "vani-project"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReadThisDeploymentsTaggedJobs",
+      "Effect": "Allow",
+      "Action": "transcribe:GetTranscriptionJob",
+      "Resource": "arn:aws:transcribe:ap-south-1:111122223333:transcription-job/vani-preview-*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/vani-project": "Vani.ai"
+        }
+      }
+    },
+    {
+      "Sid": "PassOnlyTheDedicatedTranscribeRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::111122223333:role/VaniTranscribeData",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "transcribe.amazonaws.com"
+        }
+      }
+    }
+  ]
+}

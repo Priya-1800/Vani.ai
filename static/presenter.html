@@ -18,6 +18,7 @@
             <a href="/" class="pres-logo" style="text-decoration: none;" title="Home">Vani<span>.ai</span></a>
             <div id="profile-name" class="pres-profile-name"></div>
             <nav class="sidebar-nav">
+                <a href="/upload.html" class="nav-item" title="Upload audio file"><i class="fas fa-file-audio"></i> <span class="nav-label">Upload audio</span></a>
                 <a href="#" class="nav-item active" title="New Transcription" onclick="newTranscription(); return false;"><i class="fas fa-plus"></i> <span class="nav-label">New Transcription</span></a>
                 <a href="#" class="nav-item" title="Saved transcripts" onclick="Vani.openHistory('host'); return false;"><i class="fas fa-bookmark"></i> <span class="nav-label">Saved</span></a>
                 <a href="#" class="nav-item" title="Settings" onclick="openSettings(); return false;"><i class="fas fa-cog"></i> <span class="nav-label">Settings</span></a>
@@ -140,6 +141,7 @@
             <footer class="bottom-actions">
                 <div class="action-buttons">
                     <button class="btn-outline" onclick="saveTranscript()"><i class="fas fa-bookmark"></i> Save</button>
+                    <button class="btn-outline" id="cloudSaveBtn" type="button" hidden style="display:none" onclick="saveCloudSession()"><i class="fas fa-cloud-arrow-up"></i> Save to cloud</button>
                     <button class="btn-outline" onclick="exportTranscript('Vani_Master_Transcript.txt')"><i class="fas fa-download"></i> Export</button>
                     <button class="btn-blue" id="summarizeBtn" onclick="generateAiSummary()" style="background-color: #2563eb; color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-weight: 600;">
                         <i class="fas fa-magic"></i> Generate Summary
@@ -152,6 +154,7 @@
     </div>
 
     <script src="/static/js/vani_common.js"></script>
+    <script src="/static/js/session_storage.js"></script>
     <script type="module" src="/static/js/presenter_engine.js"></script>
 </body>
 </html>

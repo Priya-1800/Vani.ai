@@ -9,3 +9,6 @@ __pycache__/
 
 # Local verification screenshots
 /*.png
+
+# Local pytest cache
+.pytest_cache/

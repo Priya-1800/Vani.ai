@@ -1,0 +1,36 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LocateOnlyTheInputBucket",
+      "Effect": "Allow",
+      "Action": "s3:GetBucketLocation",
+      "Resource": "arn:aws:s3:::vani-sessions-your-unique-suffix"
+    },
+    {
+      "Sid": "ListOnlyProtectedAudioPrefix",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::vani-sessions-your-unique-suffix",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "audio/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReadProtectedAudioOnly",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::vani-sessions-your-unique-suffix/audio/*"
+    },
+    {
+      "Sid": "WriteOnlyTranscriptResults",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::vani-sessions-your-unique-suffix/transcriptions/*/result.json"
+    }
+  ]
+}

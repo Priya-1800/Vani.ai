@@ -1,0 +1,6 @@
+# Local/CI test tooling only; production uses requirements.txt.
+-r requirements.txt
+# Test-only dotenv-disable support; production requirements are unchanged.
+python-dotenv>=1.2,<2
+pytest>=9,<10
+pytest-socket>=0.7,<1

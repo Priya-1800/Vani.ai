@@ -11,3 +11,12 @@ __pycache__/
 
 # Local verification screenshots
 /*.png
+
+# Development-only files are excluded from the deployment bundle.
+tests/
+docs/
+iam/
+infra/
+requirements-dev.txt
+pytest.ini
+.pytest_cache/

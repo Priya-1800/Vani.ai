@@ -1,6 +1,6 @@
 // Shared helpers for the host and client pages: browser storage for saved
 // sessions, settings and profile, plus a small modal and toast.
-// Everything is stored in this browser only (localStorage); there are no accounts.
+// Local history stays in this browser. Hosts can separately save an optional cloud snapshot.
 
 (function () {
     const KEYS = {
@@ -238,9 +238,12 @@
                     mk('fa-eye', 'View', () => viewSession(s)),
                     mk('fa-download', 'Download', () => downloadText(`Vani_${s.room || 'session'}_${(s.startedAt || '').slice(0, 10)}.txt`, formatSession(s))),
                     mk('fa-trash', 'Delete', () => {
-                        if (confirm('Delete this saved session?')) { VaniStore.deleteSession(s.id); render(); }
+                        if (confirm(s.cloud ? 'Delete this session from this browser? Its cloud snapshot will remain in storage.' : 'Delete this saved session?')) { VaniStore.deleteSession(s.id); render(); }
                     }),
                 );
+                if (s.cloud && s.cloud.sessionId && window.VaniCloud) {
+                    buttons.append(mk('fa-cloud-arrow-down', 'Cloud JSON downloads', () => VaniCloud.download(s.cloud.sessionId)));
+                }
                 row.append(info, buttons);
                 wrap.appendChild(row);
             });
