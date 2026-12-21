@@ -6,6 +6,8 @@ Real-time multilingual captioning for talks and meetings, built with FastAPI and
 
 Built by **Priya Thakur** (AI/ML, backend, systems and research) and **Vaishali Nikalje** (frontend and UI/UX) as a final-year capstone. The project was published at **ImCReTE 2026** in the paper *“Vani.ai Next Generation Multilingual Streaming Using Websockets and Edge Fallback”*.
 
+**Integration status:** Phases 0–5 are implemented on `aws-integration` in [draft PR #9](https://github.com/Priya-1800/Vani.ai/pull/9). Production `main` remains unmerged and unchanged by this work. AWS flags default to false; no live AWS resources or billable calls were created. Account eligibility, credits and live permissions remain unverified.
+
 ## Features
 
 - **Live captions:** partial and final Speechmatics results, streamed to the presenter and everyone in the same room.
@@ -15,6 +17,8 @@ Built by **Priya Thakur** (AI/ML, backend, systems and research) and **Vaishali 
 - **On-device Whisper fallback:** the presenter loads `whisper-base.en`; a network-offline event navigates to the edge page, which uses `whisper-tiny.en`. These existing models are **English-only**. Download and open the edge page while online first: a first-time model/CDN download cannot work without a connection. Browser caching, available memory and device speed affect offline operation; this is not a guarantee of uninterrupted captioning or offline audience delivery.
 - **Summaries and action items:** `POST /generate_summary` uses Gemini by default or optional Bedrock, with a basic extractive fallback when cloud providers are unavailable.
 - **Audience tools:** transcript Q&A, reactions, browser-local history and TXT export.
+- **Optional private snapshots:** explicit encrypted S3 JSON saves with a completion marker and expiring downloads.
+- **Optional audio-file transcription:** direct browser-to-S3 uploads, speaker numbers/timestamps and TXT/SRT/JSON exports; disabled by default.
 
 ## Architecture today
 
@@ -35,6 +39,8 @@ flowchart TD
     H -->|"USE_BEDROCK=true"| B["Bedrock Converse"]
     P -->|"Offline event: edge_test.html"| E["Whisper in the browser"]
 ```
+
+The diagram above covers live captions, summaries and snapshots. The Phase 4 diagram below completes the architecture with the direct-upload batch path. Optional AWS services are implemented but disabled.
 
 Audience translation currently sends caption text from the browser to a Google Translate endpoint. Redis is optional for a single local process; use it when presenter and audience connections can land on different processes or serverless instances.
 
@@ -57,20 +63,23 @@ Audience translation currently sends caption text from the browser to a Google T
 | `static/presenter.html`, `static/audience.html` | Presenter and viewer interfaces |
 | `edge_test.html` | On-device Whisper test/fallback page |
 | `static/css/`, `static/js/`, `static/assets/` | Committed frontend resources |
-| `requirements.txt` | Backend dependencies |
+| `requirements.txt` | Production backend dependencies |
+| `requirements-dev.txt`, `pytest.ini`, `tests/` | Isolated pytest, SDK-stub and frontend component tests |
+| `docs/`, `iam/`, `infra/` | Setup, validation, scoped IAM and retention/CORS examples |
 | `.env.example` | Safe configuration template; contains no credentials |
 
 The backend lives inside `app/`, not at the repository root. Start it as `app.main:app`.
 
 ## Local setup
 
-Use the pinned Python **3.12** (the code requires at least 3.11), Git, and a modern browser with microphone and WebAssembly support.
+These commands select the unmerged integration branch so a fresh clone includes these changes. Use the pinned Python **3.12** (the code requires at least 3.11), Git, and a modern browser with microphone and WebAssembly support.
 
 ### Windows PowerShell
 
 ```powershell
 git clone https://github.com/Priya-1800/Vani.ai.git
 cd Vani.ai
+git switch aws-integration
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item .env.example .env
@@ -85,7 +94,8 @@ CI and Vercel read `.python-version`, pinned to 3.12. Calling the virtual enviro
 ```bash
 git clone https://github.com/Priya-1800/Vani.ai.git
 cd Vani.ai
-python3 -m venv .venv
+git switch aws-integration
+python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 cp .env.example .env
 # Edit .env in your editor; keep your real keys private.
@@ -104,6 +114,8 @@ cp .env.example .env
 You can open the pages and use the extractive summary fallback without provider credentials. **Cloud live captions require Speechmatics credentials.** Edge fallback requires its browser-side dependencies to be available.
 
 ## Environment variables
+
+The [complete environment inventory](docs/environment-and-resources.md) lists all 47 active settings: 43 added and four reused, plus aliases/test settings and the removed unused `APP_API_KEY`.
 
 Copy `.env.example` to `.env`; never commit the filled-in file. The backend reads configuration from environment variables using python-dotenv locally. Hosting secrets belong in the host's environment settings.
 
@@ -181,23 +193,33 @@ Gemini model discovery and generation use the SDK's async client, so waiting for
 
 **Costs:** a retry can incur another Gemini inference charge. The default permits at most two generation requests per summary, plus model-list requests when discovery/refresh is needed. Disabling SDK retries prevents hidden extra attempts. A request that times out locally may still be processed and billed by the provider. Set `SUMMARY_MAX_ATTEMPTS=1` to disable application retries. No AWS resources, IAM permissions or AWS calls are involved in this phase.
 
-### Run the Phase 1 tests
+### Run the complete test suite (Phase 5)
 
-The tests mock Gemini and exercise HTTP/WebSocket ASGI handlers in process, without calling paid services. They use Python's built-in unittest runner (and can also be collected by pytest later).
+The canonical runner is pytest 9. It collects the existing unittest regressions and adds native parameterized pytest cases. Test tooling is separate from production dependencies.
 
-Windows PowerShell, after installing the application dependencies:
+Windows PowerShell:
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -X utf8 -m pytest
+node --test tests/test_cloud_ui.cjs tests/test_audio_upload.cjs
 ```
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -X utf8 -m pytest
+node --test tests/test_cloud_ui.cjs tests/test_audio_upload.cjs
 ```
 
-The suite covers SDK async use, API response compatibility, validation boundaries, retry/backoff limits, model refresh, timeouts, cancellation, safe errors/logging, and audience WebSocket delivery while a summary is pending. Mocked tests do not establish live provider quality or microphone/model inference behavior.
+Use Node 24 for frontend component tests. Phase 5 CI passed **111 Python tests and 11 frontend tests**. The Python suite uses fake credentials, disables real dotenv loading and blocks external connections with pytest-socket; only localhost/Unix sockets are allowed. SDK stubs exercise AWS request schemas and failures without contacting AWS.
+
+CI starts disposable Redis 7 to verify shared counters. Locally, that integration case is skipped unless `TEST_RATE_LIMIT_REDIS_URL` points to a disposable localhost Redis database (CI uses database 15). Never use a database containing useful data. Non-local test Redis URLs are rejected.
+
+Coverage includes caption delivery during pending summaries, deadlines/retries/cancellation, Bedrock→Gemini→extractive fallback, authorization, safe logs, snapshot completion, signed upload bounds, protected copies, duplicate jobs and speaker/timestamp/SRT parsing. Frontend tests use a fake DOM/fetch; they do not establish real browser CORS, microphone or visual behavior.
+
+See [Phase 5 validation](docs/phase5-validation.md) for evidence and limitations. No AWS credentials or paid inference are required.
 
 ## Optional Bedrock summaries (Phase 2)
 
@@ -273,7 +295,7 @@ If Redis is configured, room messages pass through it and the contact form retai
 
 **No out-of-pocket AWS spending is authorized.** Keep all AWS flags false. No account budget, lifecycle rule, IAM identity, S3 object or model request is created automatically. AWS credits cover eligible usage only; verify the actual account plan, balance and expiry before considering a live test. Do not upgrade to Paid to run this project.
 
-See [security validation](docs/security-validation.md) for the 60 Python / 4 frontend results, and [security and free-usage setup](docs/security-and-free-usage.md) for zero-spend email alerts (free without actions/reports), per-IP/global AI limits, Vercel shared-Redis requirements, scoped IAM policies, seven-day retention and credential rotation/OIDC limitations. Gemini/Speechmatics and any existing Redis host have separate quotas and billing; AWS credits do not establish that those services are free.
+See [security validation](docs/security-validation.md) for historical checks and [Phase 5 validation](docs/phase5-validation.md) for the current 111 Python / 11 frontend results, and [security and free-usage setup](docs/security-and-free-usage.md) for zero-spend email alerts (free without actions/reports), per-IP/global AI limits, Vercel shared-Redis requirements, scoped IAM policies, seven-day retention and credential rotation/OIDC limitations. Gemini/Speechmatics and any existing Redis host have separate quotas and billing; AWS credits do not establish that those services are free.
 
 The AI limits default to summary 5/minute and 30/day per IP, Q&A 20/minute and 100/day per IP, and 200 requests/day combined across all clients when Redis is used. These are request limits, not a dollar cap. Excess requests receive 429 with Retry-After. Captions and existing successful API response shapes are unchanged.
 
@@ -290,7 +312,23 @@ For the existing deployment:
 
 **Potential charges today:** Speechmatics audio processing, Gemini requests, Redis operations/storage, and hosting usage, depending on your accounts and allowances. Whisper has no inference API bill, but uses device CPU/memory and downloads model files.
 
-**Phase 0 AWS resources and IAM permissions: none.** It makes no AWS calls and needs no AWS console setup or IAM policy. Optional Bedrock summaries are implemented in Phase 2; its setup guide includes console instructions, a scoped policy, costs and cleanup. Private S3 snapshots are implemented in Phase 3; direct audio upload/Transcribe is implemented behind its disabled flag in Phase 4.
+**AWS resources created through Phase 5: none.** No live IAM policy, budget, bucket, object or batch job was provisioned. Setup files are examples, not deployed resources. Optional Bedrock summaries are implemented in Phase 2; its setup guide includes console instructions, a scoped policy, costs and cleanup. Private S3 snapshots are implemented in Phase 3; direct audio upload/Transcribe is implemented behind its disabled flag in Phase 4.
+
+## AWS setup, cost planning and handover
+
+Mumbai (`ap-south-1`) is the chosen region for this Pune-based project. Verify model routing: cross-region profiles can process outside India. Keep flags false under the no-out-of-pocket-cost requirement. These guides contain exact console steps and scoped IAM examples for a later eligible setup; none has been applied to the account.
+
+| Setup | Console instructions and least-privilege examples |
+| --- | --- |
+| Bedrock access, availability and routing | [Bedrock guide](docs/aws-bedrock-setup.md), [runtime policy](iam/bedrock-nova-lite-mumbai.example.json) |
+| Private sessions and retention | [S3 guide](docs/aws-s3-session-setup.md), [runtime policy](iam/s3-session-storage.example.json), [bucket policy](iam/s3-session-bucket-policy.example.json) |
+| Uploads, CORS and batch Transcribe | [Transcribe guide](docs/aws-transcribe-setup.md), [runtime policy](iam/transcribe-runtime.example.json), [data role](iam/transcribe-data-access.example.json), [trust](iam/transcribe-service-trust.example.json) |
+| Limits, credentials and free email-only alerts | [Security/free-only guide](docs/security-and-free-usage.md) |
+| Estimates and safe removal | [Costs and cleanup](docs/costs-and-cleanup.md) |
+| Every setting and resource | [Final inventory](docs/environment-and-resources.md) |
+| Resume and interview explanation | [Resume/interview notes](docs/resume-and-interview.md) |
+
+The cost guide uses explicitly assumed planning rates, not a verified Mumbai quote or spending cap. Actual credits, plan, model entitlement and third-party quotas need private verification before activation. Request limits, timeouts and budget emails do not guarantee zero spending. A flag does not revoke issued S3 permissions or stop running jobs.
 
 ## Phased AWS integration
 
@@ -301,9 +339,9 @@ For the existing deployment:
 | 2 | Bedrock/Gemini provider interface and fallback |
 | 3 | Private S3 session storage and download links |
 | 4 | Direct-to-S3 audio uploads and batch transcription |
-| 5 | Mocked tests, final AWS setup/cost/cleanup documentation |
+| 5 | Completed: pytest, isolated SDK-stub regressions, final architecture/setup/cost/cleanup documentation |
 
-Pause for approval after each phase. AWS flags stay disabled by default. Existing API response formats remain unchanged unless approved.
+Phases were implemented with separate approvals. Phase 5 is complete; the PR remains draft and unmerged for review. AWS activation and a real AWS smoke test remain pending because free-only eligibility and credentials are unverified. Existing successful API response formats are preserved.
 
 ## Authors
 
