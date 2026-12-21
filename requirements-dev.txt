@@ -1,0 +1,4 @@
+# Local/CI test tooling only; production uses requirements.txt.
+-r requirements.txt
+pytest>=9,<10
+pytest-socket>=0.7,<1

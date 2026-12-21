@@ -43,8 +43,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
-      - name: Install application dependencies
-        run: python -m pip install -r requirements.txt
+      - name: Install application and test dependencies
+        run: python -m pip install -r requirements-dev.txt
       - name: Check Vercel flat-module imports with AWS disabled
         run: |
           python - <<'PY'
@@ -56,7 +56,7 @@ jobs:
           assert "boto3" not in sys.modules
           print("Flat imports work without initializing AWS.")
           PY
-      - name: Run mocked Python regressions
-        run: python -X utf8 -m unittest discover -s tests -v
+      - name: Run pytest with external connections blocked
+        run: python -X utf8 -m pytest
       - name: Run cloud UI component tests
         run: node --test tests/test_cloud_ui.cjs tests/test_audio_upload.cjs
